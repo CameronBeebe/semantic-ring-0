@@ -124,7 +124,7 @@ scripts/reproduce_intellect.sh --live --confirm      # prime-intellect/intellect
 scripts/reproduce_all.sh --models mistral,intellect --live --confirm
 ```
 
-This repository does not mirror OOLONG dataset files in git. On the first live run, `scripts/reproduce_mistral.sh --live --confirm` fetches the held-out `oolongbench/oolong-synth` test JSONL files and the OOLONG-Pairs `trec_coarse` validation context windows into `${XDG_CACHE_HOME:-$HOME/.cache}/semantic-risc/`. The same on-demand fetch runs if you invoke `benchmarks/eval_oolong.py --input-jsonl ...` or `benchmarks/eval_oolong_pairs.py` with those cache files missing. You can also fetch them explicitly:
+This repository does not mirror OOLONG dataset files in git. On the first live run, `scripts/reproduce_mistral.sh --live --confirm` fetches the held-out `oolongbench/oolong-synth` test JSONL files and the OOLONG-Pairs `trec_coarse` validation context windows into `${XDG_CACHE_HOME:-$HOME/.cache}/semantic-risc/`. The n=200 file is the pinned first-10 ID roster for the five held-out domains at 8K–64K. The n=40 131K file is the archived four-window cohort starting at IDs `917090021`, `617060021`, `717070021`, and `517050021`. Cached copies are accepted only when the ordered ID roster and SHA-256 match those pins. The same on-demand fetch runs if you invoke `benchmarks/eval_oolong.py --input-jsonl ...` or `benchmarks/eval_oolong_pairs.py` with those cache files missing or mismatched. You can also fetch them explicitly:
 
 ```bash
 uv run --frozen python benchmarks/hf_oolong.py --repro --pairs --context-lens 8192,16384,32768,65536

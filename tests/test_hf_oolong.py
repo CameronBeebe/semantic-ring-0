@@ -118,41 +118,129 @@ def test_partial_filter_falls_back_to_row_scan() -> None:
     assert [r["id"] for r in rows] == [1, 3]
 
 
-def test_ensure_repro_jsonl_writes_balanced_cache(tmp_path: Path) -> None:
+def _cohort_row(row_id: int, *, dataset: str, context_len: int) -> dict:
+    return {
+        "id": row_id,
+        "context_len": context_len,
+        "dataset": dataset,
+        "context_window_text": f"{dataset}-{context_len}-{row_id}",
+        "context_window_text_with_labels": "GOLD",
+        "question": f"q-{row_id}",
+        "task_group": "counting",
+        "task": "TASK_TYPE.MOST_FREQ",
+        "answer": "['x']",
+        "answer_type": "ANSWER_TYPE.LABEL",
+        "input_subset": "test",
+        "num_labels": 2,
+        "context_window_id": row_id // 1000,
+    }
+
+
+def _write_fixture_jsonl(path: Path, rows: list[dict]) -> str:
+    canonical = [{k: r[k] for k in hf.AUDITED_FIELD_ORDER} for r in rows]
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in canonical) + "\n", encoding="utf-8")
+    return hf.jsonl_sha256(path)
+
+
+def test_hf_id_range_where_quotes_column_name() -> None:
+    where = hf.hf_id_range_where(start_id=917090021, end_id=917090030)
+    assert where == '"id">=917090021 AND "id"<=917090030'
+
+
+def test_archived_n40_rejects_five_by_eight_cache(tmp_path: Path) -> None:
+    path = tmp_path / hf.N40_JSONL_NAME
     rows = []
     next_id = 1
     for ds in hf.REPRO_TEST_DOMAINS:
-        for cl in (*hf.N200_CONTEXT_LENS, hf.N40_CONTEXT_LEN):
-            count = hf.N200_PER_BUCKET if cl != hf.N40_CONTEXT_LEN else hf.N40_PER_BUCKET
-            for _ in range(count):
-                rows.append(
-                    {
-                        "id": next_id,
-                        "dataset": ds,
-                        "context_len": cl,
-                        "context_window_text": f"{ds}-{cl}-{next_id}",
-                        "context_window_text_with_labels": "GOLD",
-                    }
-                )
-                next_id += 1
+        for _ in range(8):
+            rows.append(_cohort_row(next_id, dataset=ds, context_len=hf.N40_CONTEXT_LEN))
+            next_id += 1
+    _write_fixture_jsonl(path, rows)
+    assert len(rows) == 40
+    with pytest.raises(RuntimeError, match="ID roster"):
+        hf.verify_cohort_file(path, expected_ids=hf.N40_IDS, expected_sha256=hf.N40_SHA256)
+    with pytest.raises(RuntimeError, match="ID roster"):
+        hf.verify_known_oolong_input(path)
+
+
+def test_ensure_repro_jsonl_writes_pinned_cache(tmp_path: Path) -> None:
+    n200_ids = (101, 102, 201, 202)
+    n40_ids = (901, 902, 903)
+    rows = {
+        101: _cohort_row(101, dataset="agnews", context_len=8192),
+        102: _cohort_row(102, dataset="agnews", context_len=8192),
+        201: _cohort_row(201, dataset="yahoo", context_len=16384),
+        202: _cohort_row(202, dataset="yahoo", context_len=16384),
+        901: _cohort_row(901, dataset="app_reviews", context_len=131072),
+        902: _cohort_row(902, dataset="app_reviews", context_len=131072),
+        903: _cohort_row(903, dataset="formality", context_len=131072),
+    }
 
     def fake_get(url: str) -> dict:
         parsed = urllib.parse.urlparse(url)
         qs = urllib.parse.parse_qs(parsed.query)
+        if "/filter?" in url:
+            where = qs["where"][0]
+            assert where.startswith('"id">=')
+            start = int(where.split(">=")[1].split(" ")[0])
+            end = int(where.split("<=")[1])
+            page = [rows[i] for i in range(start, end + 1) if i in rows]
+            return {"rows": [{"row": r} for r in page], "num_rows_total": len(page), "partial": False}
         offset = int(qs["offset"][0])
         length = int(qs["length"][0])
-        page = rows[offset : offset + length]
-        return {"rows": [{"row": r} for r in page], "num_rows_total": len(rows)}
+        ordered = [rows[i] for i in sorted(rows)]
+        page = ordered[offset : offset + length]
+        return {"rows": [{"row": r} for r in page], "num_rows_total": len(ordered)}
 
-    n200, n40 = hf.ensure_oolong_repro_jsonl(tmp_path, http_get=fake_get)
+    n200_path = tmp_path / hf.N200_JSONL_NAME
+    n40_path = tmp_path / hf.N40_JSONL_NAME
+    n200_sha = _write_fixture_jsonl(
+        tmp_path / "n200.expected.jsonl",
+        [{k: rows[i][k] for k in hf.AUDITED_FIELD_ORDER} for i in n200_ids],
+    )
+    n40_sha = _write_fixture_jsonl(
+        tmp_path / "n40.expected.jsonl",
+        [{k: rows[i][k] for k in hf.AUDITED_FIELD_ORDER} for i in n40_ids],
+    )
+    n200, n40 = hf.ensure_oolong_repro_jsonl(
+        tmp_path,
+        http_get=fake_get,
+        n200_ids=n200_ids,
+        n200_sha256=n200_sha,
+        n40_ids=n40_ids,
+        n40_sha256=n40_sha,
+    )
+    assert hf.read_jsonl_ids(n200) == n200_ids
+    assert hf.read_jsonl_ids(n40) == n40_ids
+    assert hf.jsonl_sha256(n200) == n200_sha
+    assert hf.jsonl_sha256(n40) == n40_sha
     n200_rows = [json.loads(ln) for ln in n200.read_text(encoding="utf-8").splitlines() if ln.strip()]
     n40_rows = [json.loads(ln) for ln in n40.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    assert len(n200_rows) == 200
-    assert len(n40_rows) == 40
     assert all("context_window_text_with_labels" not in r for r in n200_rows + n40_rows)
-    # Second call must reuse cache and not require HTTP.
-    n200_b, n40_b = hf.ensure_oolong_repro_jsonl(tmp_path, http_get=lambda url: (_ for _ in ()).throw(AssertionError(url)))
+    assert list(n200_rows[0]) == list(hf.AUDITED_FIELD_ORDER)
+    # Second call must reuse a matching cache and not require HTTP.
+    n200_b, n40_b = hf.ensure_oolong_repro_jsonl(
+        tmp_path,
+        http_get=lambda url: (_ for _ in ()).throw(AssertionError(url)),
+        n200_ids=n200_ids,
+        n200_sha256=n200_sha,
+        n40_ids=n40_ids,
+        n40_sha256=n40_sha,
+    )
     assert n200_b == n200 and n40_b == n40
+    # A leftover five-by-eight-style file is replaced rather than reused.
+    bogus = [_cohort_row(i, dataset="agnews", context_len=131072) for i in range(1, 41)]
+    _write_fixture_jsonl(n40_path, bogus)
+    hf.ensure_oolong_repro_jsonl(
+        tmp_path,
+        http_get=fake_get,
+        n200_ids=n200_ids,
+        n200_sha256=n200_sha,
+        n40_ids=n40_ids,
+        n40_sha256=n40_sha,
+    )
+    assert hf.read_jsonl_ids(n40_path) == n40_ids
+    assert n200_path == n200
 
 
 def test_pairs_context_fetch_uses_quoted_filter(tmp_path: Path) -> None:

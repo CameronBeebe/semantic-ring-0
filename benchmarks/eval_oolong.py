@@ -46,8 +46,11 @@ if str(SEMRISC_ROOT / "benchmarks") not in sys.path:
 from hf_oolong import (
     DATASET_ID,
     DEFAULT_OOLONG_CACHE_DIR,
+    N200_JSONL_NAME,
+    N40_JSONL_NAME,
     ensure_known_oolong_input,
     fetch_bucket_rows,
+    verify_known_oolong_input,
 )
 from run_receipts import canonical_digest, checked_completed, lock_run, runner_digest
 
@@ -794,13 +797,17 @@ def _main(argv: list[str] | None, stack: ExitStack) -> int:
 
     if ns.input_jsonl:
         in_path = Path(ns.input_jsonl).expanduser().resolve()
-        if not in_path.is_file():
+        if in_path.name in {N200_JSONL_NAME, N40_JSONL_NAME} or not in_path.is_file():
             ensure_known_oolong_input(in_path)
         if not in_path.is_file():
             raise SystemExit(
                 f"Missing OOLONG input JSONL {in_path}. "
                 "Fetch held-out test files with: python benchmarks/hf_oolong.py --repro"
             )
+        try:
+            verify_known_oolong_input(in_path)
+        except RuntimeError as exc:
+            raise SystemExit(str(exc)) from exc
         raw_bytes = in_path.read_bytes()
         input_sha256 = hashlib.sha256(raw_bytes).hexdigest()
         input_sha256_kind = "raw_jsonl_bytes"

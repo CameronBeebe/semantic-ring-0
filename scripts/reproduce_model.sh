@@ -185,9 +185,8 @@ ensure_oolong_inputs() {
   local need_repro=0
   local need_pairs=0
   if want_bench "oolong200" || want_bench "oolong131k"; then
-    if [[ ! -f "$OOLONG_200_JSONL" || ! -f "$OOLONG_131K_JSONL" ]]; then
-      need_repro=1
-    fi
+    # Always verify the pinned roster/hash before spend; fetch or replace on mismatch.
+    need_repro=1
   fi
   if want_bench "oolong_pairs"; then
     local cl
@@ -208,7 +207,7 @@ ensure_oolong_inputs() {
   if [[ "$need_pairs" == "1" ]]; then
     fetch_args+=(--pairs --context-lens 8192,16384,32768,65536)
   fi
-  echo "Fetching missing OOLONG inputs from Hugging Face into the local cache..."
+  echo "Verifying OOLONG cache identity and fetching missing inputs from Hugging Face..."
   if [[ "$DRY_RUN" == "1" ]]; then
     run_cmd uv run --frozen "${fetch_args[@]}"
     return 0

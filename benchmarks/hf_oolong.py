@@ -9,6 +9,7 @@ return `partial: true`; callers then fall back to a deterministic `/rows` scan.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -19,10 +20,27 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 DATASET_ID = "oolongbench/oolong-synth"
+DATASET_REVISION = "74122f4905184bbc0f4770d4808cc8a747d7d4d5"
 HF_ROWS_URL = "https://datasets-server.huggingface.co/rows"
 HF_FILTER_URL = "https://datasets-server.huggingface.co/filter"
 HF_PAGE_SIZE = 100
 HF_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+# Hugging Face feature order after stripping gold `context_window_text_with_labels`.
+AUDITED_FIELD_ORDER = (
+    "id",
+    "context_len",
+    "dataset",
+    "context_window_text",
+    "question",
+    "task_group",
+    "task",
+    "answer",
+    "answer_type",
+    "input_subset",
+    "num_labels",
+    "context_window_id",
+)
 
 DEFAULT_OOLONG_CACHE_DIR = (
     Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "semantic-risc" / "oolong_synth"
@@ -35,11 +53,41 @@ REPRO_TEST_DOMAINS = ("agnews", "app_reviews", "formality", "multinli", "yahoo")
 N200_CONTEXT_LENS = (8192, 16384, 32768, 65536)
 N200_PER_BUCKET = 10
 N40_CONTEXT_LEN = 131072
-N40_PER_BUCKET = 8
 N200_JSONL_NAME = "oolong_test_n200_5domains_8k_64k.jsonl"
 N40_JSONL_NAME = "oolong_test_n40_131k.jsonl"
 PAIRS_CONTEXT_DATASET = "trec_coarse"
 PAIRS_CONTEXT_SPLIT = "validation"
+
+# Historical 131K cohort: four ordered 10-row windows, not five domains × eight rows.
+N40_WINDOW_START_IDS = (917090021, 617060021, 717070021, 517050021)
+N40_IDS = tuple(start + offset for start in N40_WINDOW_START_IDS for offset in range(10))
+N40_SHA256 = "20fd34d32312bd159f5b7a6b235e32eefffe9a9cb56297d95d071fb3aad00f11"
+
+# n=200: first 10 test IDs of each (context_len, domain) bucket, length-major.
+N200_IDS = (
+    313030009, 313030010, 313030011, 313030012, 313030013, 313030014, 313030015, 313030016, 313030017, 313030018,
+    913090009, 913090010, 913090011, 913090012, 913090013, 913090014, 913090015, 913090016, 913090017, 913090018,
+    613060009, 613060010, 613060011, 613060012, 613060013, 613060014, 613060015, 613060016, 613060017, 613060018,
+    713070009, 713070010, 713070011, 713070012, 713070013, 713070014, 713070015, 713070016, 713070017, 713070018,
+    513050009, 513050010, 513050011, 513050012, 513050013, 513050014, 513050015, 513050016, 513050017, 513050018,
+    314030012, 314030013, 314030014, 314030015, 314030016, 314030017, 314030018, 314030019, 314030020, 314030021,
+    914090012, 914090013, 914090014, 914090015, 914090016, 914090017, 914090018, 914090019, 914090020, 914090021,
+    614060012, 614060013, 614060014, 614060015, 614060016, 614060017, 614060018, 614060019, 614060020, 614060021,
+    714070012, 714070013, 714070014, 714070015, 714070016, 714070017, 714070018, 714070019, 714070020, 714070021,
+    514050012, 514050013, 514050014, 514050015, 514050016, 514050017, 514050018, 514050019, 514050020, 514050021,
+    315030016, 315030017, 315030018, 315030019, 315030020, 315030021, 315030022, 315030023, 315030024, 315030025,
+    915090016, 915090017, 915090018, 915090019, 915090020, 915090021, 915090022, 915090023, 915090024, 915090025,
+    615060016, 615060017, 615060018, 615060019, 615060020, 615060021, 615060022, 615060023, 615060024, 615060025,
+    715070016, 715070017, 715070018, 715070019, 715070020, 715070021, 715070022, 715070023, 715070024, 715070025,
+    515050016, 515050017, 515050018, 515050019, 515050020, 515050021, 515050022, 515050023, 515050024, 515050025,
+    316030018, 316030019, 316030020, 316030021, 316030022, 316030023, 316030024, 316030025, 316030026, 316030027,
+    916090018, 916090019, 916090020, 916090021, 916090022, 916090023, 916090024, 916090025, 916090026, 916090027,
+    616060018, 616060019, 616060020, 616060021, 616060022, 616060023, 616060024, 616060025, 616060026, 616060027,
+    716070018, 716070019, 716070020, 716070021, 716070022, 716070023, 716070024, 716070025, 716070026, 716070027,
+    516050018, 516050019, 516050020, 516050021, 516050022, 516050023, 516050024, 516050025, 516050026, 516050027,
+)
+# SHA-256 of that n=200 JSONL serialized with AUDITED_FIELD_ORDER from DATASET_REVISION.
+N200_SHA256 = "05440eb68254731eefb5d83128b7b0d34c678ee7916f6d4bfaf75456e40ab365"
 
 HttpGet = Callable[[str], dict[str, Any]]
 
@@ -48,6 +96,18 @@ def hf_filter_where(*, dataset: str, context_len: int) -> str:
     """Build a datasets-server `where` clause with quoted SQL column names."""
     escaped = str(dataset).replace("'", "''")
     return f"\"dataset\"='{escaped}' AND \"context_len\"={int(context_len)}"
+
+
+def hf_id_range_where(*, start_id: int, end_id: int) -> str:
+    """Build a quoted `id` range clause for one contiguous cohort window."""
+    return f"\"id\">={int(start_id)} AND \"id\"<={int(end_id)}"
+
+
+def _canonical_row(row: dict[str, Any]) -> dict[str, Any]:
+    missing = [key for key in AUDITED_FIELD_ORDER if key not in row]
+    if missing:
+        raise RuntimeError(f"OOLONG row {row.get('id')!r} is missing fields: {', '.join(missing)}")
+    return {key: row[key] for key in AUDITED_FIELD_ORDER}
 
 
 def _strip_gold_labels(row: dict[str, Any]) -> dict[str, Any]:
@@ -86,6 +146,7 @@ def _filter_url(*, split: str, where: str, offset: int, length: int) -> str:
             "dataset": DATASET_ID,
             "config": "default",
             "split": split,
+            "revision": DATASET_REVISION,
             "where": where,
             "offset": int(offset),
             "length": int(length),
@@ -100,6 +161,7 @@ def _rows_url(*, split: str, offset: int, length: int) -> str:
             "dataset": DATASET_ID,
             "config": "default",
             "split": split,
+            "revision": DATASET_REVISION,
             "offset": int(offset),
             "length": int(length),
         }
@@ -202,8 +264,49 @@ def fetch_bucket_rows(
     return scanned[:limit] if limit is not None else scanned
 
 
-def _cache_ready(path: Path) -> bool:
-    return path.is_file() and path.stat().st_size > 1000
+def jsonl_sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def read_jsonl_ids(path: Path) -> tuple[int, ...]:
+    ids: list[int] = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        ids.append(int(row["id"]))
+    return tuple(ids)
+
+
+def verify_cohort_file(
+    path: Path,
+    *,
+    expected_ids: tuple[int, ...],
+    expected_sha256: str,
+) -> None:
+    """Reject a cached JSONL whose ordered IDs or raw bytes do not match the pinned cohort."""
+    path = Path(path)
+    if not path.is_file():
+        raise RuntimeError(f"Missing OOLONG cohort file {path}")
+    got_ids = read_jsonl_ids(path)
+    if got_ids != tuple(expected_ids):
+        raise RuntimeError(
+            f"{path.name} ID roster does not match the pinned cohort "
+            f"({len(got_ids)} rows, expected {len(expected_ids)})."
+        )
+    digest = jsonl_sha256(path)
+    if digest != expected_sha256:
+        raise RuntimeError(
+            f"{path.name} SHA-256 {digest} does not match pinned digest {expected_sha256}."
+        )
+
+
+def cohort_cache_matches(path: Path, *, expected_ids: tuple[int, ...], expected_sha256: str) -> bool:
+    try:
+        verify_cohort_file(path, expected_ids=expected_ids, expected_sha256=expected_sha256)
+    except (OSError, RuntimeError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return False
+    return True
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -213,75 +316,131 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
-def _select_balanced(
-    rows: Iterable[dict[str, Any]],
+def _id_windows(ids: tuple[int, ...]) -> list[tuple[int, int]]:
+    if not ids:
+        return []
+    windows: list[tuple[int, int]] = []
+    start = prev = int(ids[0])
+    for value in ids[1:]:
+        current = int(value)
+        if current == prev + 1:
+            prev = current
+            continue
+        windows.append((start, prev))
+        start = prev = current
+    windows.append((start, prev))
+    return windows
+
+
+def fetch_rows_by_ids(
+    ids: tuple[int, ...],
     *,
-    domains: tuple[str, ...],
-    context_lens: tuple[int, ...],
-    per_bucket: int,
+    split: str = "test",
+    http_get: HttpGet = hf_get_json,
 ) -> list[dict[str, Any]]:
-    buckets: dict[tuple[str, int], list[dict[str, Any]]] = {
-        (ds, cl): [] for ds in domains for cl in context_lens
-    }
-    for row in rows:
-        key = (str(row.get("dataset")), int(row.get("context_len") or 0))
-        if key in buckets:
-            buckets[key].append(row)
-    selected: list[dict[str, Any]] = []
-    missing: list[str] = []
-    for cl in context_lens:
-        for ds in domains:
-            bucket = sorted(buckets[(ds, cl)], key=lambda r: int(r.get("id") or 0))
-            if len(bucket) < per_bucket:
-                missing.append(f"{ds}/{cl}:{len(bucket)}<{per_bucket}")
-                continue
-            selected.extend(bucket[:per_bucket])
+    """Fetch pinned cohort rows by ID, falling back to a `/rows` scan when `/filter` is incomplete."""
+    wanted = tuple(int(i) for i in ids)
+    found: dict[int, dict[str, Any]] = {}
+    for start_id, end_id in _id_windows(wanted):
+        where = hf_id_range_where(start_id=start_id, end_id=end_id)
+        try:
+            payload = http_get(_filter_url(split=split, where=where, offset=0, length=max(1, end_id - start_id + 1)))
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, TypeError, ValueError):
+            continue
+        page = payload.get("rows") or []
+        window_rows: dict[int, dict[str, Any]] = {}
+        for item in page:
+            row = item.get("row") if isinstance(item, dict) else None
+            if isinstance(row, dict) and row.get("id") is not None:
+                window_rows[int(row["id"])] = _canonical_row(row)
+        expected = tuple(range(start_id, end_id + 1))
+        if tuple(sorted(window_rows)) == expected:
+            found.update(window_rows)
+    missing = [row_id for row_id in wanted if row_id not in found]
     if missing:
-        raise RuntimeError(
-            "OOLONG test split did not yield the expected held-out buckets: " + ", ".join(missing)
-        )
-    return selected
+        missing_set = set(missing)
+        for row in iter_hf_split_rows(split=split, http_get=http_get):
+            row_id = int(row.get("id") or 0)
+            if row_id in missing_set:
+                found[row_id] = _canonical_row(row)
+                missing_set.remove(row_id)
+                if not missing_set:
+                    break
+        if missing_set:
+            raise RuntimeError(
+                "OOLONG test split did not yield pinned cohort IDs: "
+                + ", ".join(str(i) for i in sorted(missing_set)[:12])
+            )
+    return [found[row_id] for row_id in wanted]
+
+
+def _ensure_cohort_jsonl(
+    path: Path,
+    *,
+    expected_ids: tuple[int, ...],
+    expected_sha256: str,
+    http_get: HttpGet,
+) -> Path:
+    if cohort_cache_matches(path, expected_ids=expected_ids, expected_sha256=expected_sha256):
+        return path
+    rows = fetch_rows_by_ids(expected_ids, split="test", http_get=http_get)
+    _write_jsonl(path, rows)
+    verify_cohort_file(path, expected_ids=expected_ids, expected_sha256=expected_sha256)
+    return path
 
 
 def ensure_oolong_repro_jsonl(
     cache_dir: Path | None = None,
     *,
     http_get: HttpGet = hf_get_json,
+    n200_ids: tuple[int, ...] = N200_IDS,
+    n200_sha256: str = N200_SHA256,
+    n40_ids: tuple[int, ...] = N40_IDS,
+    n40_sha256: str = N40_SHA256,
 ) -> tuple[Path, Path]:
-    """Ensure the live n=200 / n=40 test JSONL files exist in the local cache."""
+    """Ensure the pinned n=200 / n=40 test JSONL files exist and match roster+hash."""
     cache_dir = Path(cache_dir) if cache_dir is not None else DEFAULT_OOLONG_CACHE_DIR
     n200_path = cache_dir / N200_JSONL_NAME
     n40_path = cache_dir / N40_JSONL_NAME
-    if _cache_ready(n200_path) and _cache_ready(n40_path):
-        return n200_path, n40_path
-
-    scanned = list(iter_hf_split_rows(split="test", http_get=http_get))
-    if not _cache_ready(n200_path):
-        n200_rows = _select_balanced(
-            scanned,
-            domains=REPRO_TEST_DOMAINS,
-            context_lens=N200_CONTEXT_LENS,
-            per_bucket=N200_PER_BUCKET,
-        )
-        _write_jsonl(n200_path, n200_rows)
-    if not _cache_ready(n40_path):
-        n40_rows = _select_balanced(
-            scanned,
-            domains=REPRO_TEST_DOMAINS,
-            context_lens=(N40_CONTEXT_LEN,),
-            per_bucket=N40_PER_BUCKET,
-        )
-        _write_jsonl(n40_path, n40_rows)
+    _ensure_cohort_jsonl(
+        n200_path, expected_ids=n200_ids, expected_sha256=n200_sha256, http_get=http_get
+    )
+    _ensure_cohort_jsonl(
+        n40_path, expected_ids=n40_ids, expected_sha256=n40_sha256, http_get=http_get
+    )
     return n200_path, n40_path
 
 
-def ensure_known_oolong_input(path: Path, *, http_get: HttpGet = hf_get_json) -> Path:
-    """If `path` is a missing canonical repro JSONL, fetch it from Hugging Face."""
+def verify_known_oolong_input(
+    path: Path,
+    *,
+    n200_ids: tuple[int, ...] = N200_IDS,
+    n200_sha256: str = N200_SHA256,
+    n40_ids: tuple[int, ...] = N40_IDS,
+    n40_sha256: str = N40_SHA256,
+) -> Path:
+    """Refuse spend on a canonical repro JSONL whose roster or hash does not match."""
     path = Path(path)
-    if _cache_ready(path):
+    if path.name == N200_JSONL_NAME:
+        verify_cohort_file(path, expected_ids=n200_ids, expected_sha256=n200_sha256)
+    elif path.name == N40_JSONL_NAME:
+        verify_cohort_file(path, expected_ids=n40_ids, expected_sha256=n40_sha256)
+    return path
+
+
+def ensure_known_oolong_input(path: Path, *, http_get: HttpGet = hf_get_json) -> Path:
+    """Fetch or replace a canonical repro JSONL when it is missing or fails identity checks."""
+    path = Path(path)
+    if path.name not in {N200_JSONL_NAME, N40_JSONL_NAME}:
         return path
-    if path.name in {N200_JSONL_NAME, N40_JSONL_NAME}:
-        ensure_oolong_repro_jsonl(path.parent, http_get=http_get)
+    if path.name == N200_JSONL_NAME:
+        expected_ids, expected_sha256 = N200_IDS, N200_SHA256
+    else:
+        expected_ids, expected_sha256 = N40_IDS, N40_SHA256
+    if cohort_cache_matches(path, expected_ids=expected_ids, expected_sha256=expected_sha256):
+        return path
+    ensure_oolong_repro_jsonl(path.parent, http_get=http_get)
+    verify_known_oolong_input(path)
     return path
 
 
