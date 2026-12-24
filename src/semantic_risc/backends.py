@@ -412,7 +412,9 @@ class Evaluator:
     def _record_usage(self, *, resolved_model: str, usage: Usage) -> None:
         with self._pin_lock:
             self.total_input_tokens += int(usage.input_tokens)
-            self.billed_input_tokens += int(usage.input_tokens)
+            # Mock usage is simulated workload, not TypeSafe spend. Live calls bill every request.
+            if self.backend.method is not Method.MOCK:
+                self.billed_input_tokens += int(usage.input_tokens)
             self.total_output_tokens += int(usage.output_tokens)
             if resolved_model and resolved_model not in self.resolved_models:
                 self.resolved_models.append(resolved_model)

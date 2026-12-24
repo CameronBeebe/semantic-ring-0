@@ -527,7 +527,7 @@ def test_exact_trace_jsonl_and_cost_provenance(tmp_path: Path) -> None:
     assert report.outer_reasoning_tokens == 17
     assert report.outer_cost_usd == pytest.approx(0.000044)
     assert report.jev_input_tokens > 0
-    assert report.jev_billed_input_tokens > 0
+    assert report.jev_billed_input_tokens == 0
     assert report.jev_resolved_models == ["mock-jev-0"]
     payload = report.to_dict()
     assert payload["jev_billed_input_tokens"] == report.jev_billed_input_tokens
@@ -634,7 +634,7 @@ def test_jev_billed_tokens_match_input_tokens_on_direct_eval(tmp_path: Path) -> 
         repo, "Find HTTP calls.", model="m", backend="mock", extensions=frozenset({".py"}), chat_fn=make_chat()
     )
     assert report.jev_input_tokens > 0
-    assert report.jev_billed_input_tokens == report.jev_input_tokens
+    assert report.jev_billed_input_tokens == 0
     assert report.to_dict()["jev_cost_usd"] == 0
     assert report.to_dict()["jev_cost_eligible_billed_input_tokens"] == 0
 

@@ -8,16 +8,20 @@ from typing import Self
 
 import pytest
 
-from semantic_risc.backends import JevHttpBackend, MockSystemOneBackend, lexical_noul
+from semantic_risc.backends import Evaluator, JevHttpBackend, MockSystemOneBackend, lexical_noul
 from semantic_risc.models import (
     JEV_MODEL,
     SYSTEMONE_URL,
     Method,
+    NoulAnswer,
     NoulQuestion,
     ResponseMismatch,
     SystemOneError,
     SystemOneRequest,
+    SystemOneResponse,
+    Usage,
 )
+from semantic_risc.rlm import JEV_INPUT_USD_PER_MTOK, RlmAgentReport
 
 
 class _Response:
@@ -221,3 +225,102 @@ def test_http_requires_the_api_key_and_refuses_non_json():
     backend = JevHttpBackend(api_key="k", opener=garbage)
     with pytest.raises(SystemOneError, match="non-JSON"):
         backend.evaluate(_request())
+
+
+class _FixedUsageBackend:
+    def __init__(self, method: Method, model: str, usage: Usage) -> None:
+        self.method = method
+        self.model = model
+        self.usage = usage
+
+    def evaluate(self, request: SystemOneRequest) -> SystemOneResponse:
+        answers = {
+            key: NoulAnswer(type="noul", noul=0.5)
+            for key in request.questions
+        }
+        return SystemOneResponse(model=self.model, answers=answers, usage=self.usage)
+
+
+def test_mock_usage_is_simulated_and_not_billed():
+    backend = _FixedUsageBackend(Method.MOCK, "mock-jev-0", Usage(input_tokens=1_000_000, output_tokens=8))
+    evaluator = Evaluator(backend)
+    first = evaluator.evaluate(_request())
+    second = evaluator.evaluate(_request())
+    assert first.provenance.method is Method.MOCK
+    assert second.provenance.usage.input_tokens == 1_000_000
+    assert evaluator.total_input_tokens == 2_000_000
+    assert evaluator.billed_input_tokens == 0
+
+    report = RlmAgentReport(
+        task="cost",
+        repo=".",
+        answer="ok",
+        model_requested="mock/m",
+        model_used="mock/m",
+        fallback_reason=None,
+        backend="mock",
+        turns=1,
+        tool_calls=0,
+        ring0_denials=0,
+        outer_prompt_tokens=10,
+        outer_completion_tokens=2,
+        mmu_calls=1,
+        wall_ms=5,
+        outer_cost_usd=0.01,
+        jev_input_tokens=evaluator.total_input_tokens,
+        jev_billed_input_tokens=evaluator.billed_input_tokens,
+    )
+    payload = report.to_dict()
+    assert payload["jev_input_tokens"] == 2_000_000
+    assert payload["jev_cost_usd"] == 0
+    assert payload["total_cost_usd"] == pytest.approx(0.01)
+
+
+def test_live_usage_bills_every_cache_free_call():
+    backend = _FixedUsageBackend(Method.HTTP, "jev-1.16.0", Usage(input_tokens=1_000_000, output_tokens=8))
+    evaluator = Evaluator(backend)
+    evaluator.evaluate(_request())
+    evaluator.evaluate(_request())
+    assert evaluator.total_input_tokens == 2_000_000
+    assert evaluator.billed_input_tokens == 2_000_000
+    assert round((1_000_000 / 1_000_000.0) * JEV_INPUT_USD_PER_MTOK, 8) == pytest.approx(0.042)
+
+    report = RlmAgentReport(
+        task="cost",
+        repo=".",
+        answer="ok",
+        model_requested="jev",
+        model_used="jev",
+        fallback_reason=None,
+        backend="jev",
+        turns=1,
+        tool_calls=0,
+        ring0_denials=0,
+        outer_prompt_tokens=10,
+        outer_completion_tokens=2,
+        mmu_calls=1,
+        wall_ms=5,
+        outer_cost_usd=0.01,
+        jev_billed_input_tokens=1_000_000,
+    )
+    payload = report.to_dict()
+    assert payload["jev_cost_usd"] == pytest.approx(0.042)
+    report_again = RlmAgentReport(
+        task="cost",
+        repo=".",
+        answer="ok",
+        model_requested="jev",
+        model_used="jev",
+        fallback_reason=None,
+        backend="jev",
+        turns=1,
+        tool_calls=0,
+        ring0_denials=0,
+        outer_prompt_tokens=10,
+        outer_completion_tokens=2,
+        mmu_calls=1,
+        wall_ms=5,
+        outer_cost_usd=0.01,
+        jev_billed_input_tokens=1_000_000,
+    )
+    assert report_again.to_dict()["jev_cost_usd"] == pytest.approx(0.042)

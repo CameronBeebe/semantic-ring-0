@@ -706,14 +706,18 @@ def run_offline_smoke() -> int:
     assert score_oolong(parse_predicted_answer(r1["raw_answer"], "ANSWER_TYPE.LABEL", ["ham", "spam"]), "ham", "ANSWER_TYPE.LABEL") == 1.0
     assert r_dec["leaf_llm_cache_misses"] == 1 and r_dec["leaf_parse_fallbacks"] == 0
     assert r_dec_warm["leaf_llm_cache_hits"] == 1 and r_dec_warm["outer_prompt_tokens"] == 100
-    assert r2["jev_billed_input_tokens"] > 0
-    assert r2_warm["jev_billed_input_tokens"] == r2["jev_billed_input_tokens"]
+    assert r2["jev_input_tokens"] > 0
+    assert r2["jev_billed_input_tokens"] == 0
+    assert r2["jev_cost_usd_est"] == 0.0
+    assert r2_warm["jev_input_tokens"] == r2["jev_input_tokens"]
+    assert r2_warm["jev_billed_input_tokens"] == 0
+    assert r2_warm["jev_cost_usd_est"] == 0.0
     assert score_oolong("12", "10", "ANSWER_TYPE.NUMERIC") == pytest_approx(0.75**2)
     print(
         "OOLONG OFFLINE SMOKE OK:",
         {
-            "cold_jev_tok": r2["jev_billed_input_tokens"],
-            "warm_jev_tok": r2_warm["jev_billed_input_tokens"],
+            "cold_jev_tok": r2["jev_input_tokens"],
+            "warm_jev_tok": r2_warm["jev_input_tokens"],
             "decomposed_llm_cold_pt": r_dec["outer_prompt_tokens"],
             "decomposed_llm_warm_pt": r_dec_warm["outer_prompt_tokens"],
         },
