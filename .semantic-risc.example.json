@@ -1,0 +1,23 @@
+{
+  "comment": "Example semantic-RISC PR gate policy. Copy to .semantic-risc.json and pass via --policy.",
+  "allow_path_prefixes": [
+    "src/",
+    "tests/",
+    "docs/",
+    "README.md",
+    "pyproject.toml"
+  ],
+  "deny_path_prefixes": [
+    "secrets/",
+    ".env",
+    ".github/workflows/",
+    "infra/credentials/"
+  ],
+  "assertions": [
+    "The change introduces no hardcoded credentials, tokens, or private keys.",
+    "The change does not weaken input validation, authentication, or authorization checks.",
+    "Errors are not silently swallowed and safety checks are not disabled.",
+    "Public behavior changes are covered by tests added in the same pull request.",
+    "Documentation and comments remain consistent with the changed behavior."
+  ]
+}

@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+dist/
+build/
+.env
+.env.*
+!.env.example
+*.jsonl
+out/
+results/
+scorecard.json
+scorecard.md
