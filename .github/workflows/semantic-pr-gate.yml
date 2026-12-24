@@ -1,0 +1,85 @@
+# semantic-RISC PR Gate
+#
+# Runs Ring-0 + System One (jev-1.16.0) semantic checks on a pull request with
+# zero base-LLM calls. Triggered manually (workflow_dispatch) so forks without
+# the TYPESAFE_API_KEY secret never break; wire it to `pull_request` once the
+# secret is configured if desired.
+#
+# Required secret (Settings → Secrets and variables → Actions → New repository secret):
+#   TYPESAFE_API_KEY — TypeSafe API key used by the `jev` backend.
+# The default run below uses `--backend mock` and needs no secret; switch to
+# `--backend jev` to run against the live System One endpoint.
+name: semantic-pr-gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base ref"
+        required: false
+        default: "HEAD~1"
+      head:
+        description: "Head ref"
+        required: false
+        default: "HEAD"
+      backend:
+        description: "System One backend (mock needs no secret; jev requires TYPESAFE_API_KEY)"
+        required: false
+        default: "mock"
+        type: choice
+        options: [mock, jev]
+      fail_on:
+        description: "When to fail the gate"
+        required: false
+        default: "reject"
+        type: choice
+        options: [none, reject, review]
+  # pull_request:
+  #   branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history so `git diff base..head` works
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install semantic-RISC
+        run: pip install -e .
+
+      - name: Run semantic PR gate
+        env:
+          # Exact secret wiring: the jev backend reads TYPESAFE_API_KEY from the environment.
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+        run: |
+          python -m semantic_risc.ci_gate \
+            --repo . \
+            --base "${{ inputs.base || 'HEAD~1' }}" \
+            --head "${{ inputs.head || 'HEAD' }}" \
+            --backend "${{ inputs.backend || 'mock' }}" \
+            --policy .semantic-risc.example.json \
+            --fail-on "${{ inputs.fail_on || 'reject' }}" \
+            --json semantic-risc-report.json \
+            --markdown semantic-risc-summary.md
+
+      - name: Publish summary to the job summary page
+        if: always()
+        run: cat semantic-risc-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semantic-risc-report
+          path: |
+            semantic-risc-report.json
+            semantic-risc-summary.md

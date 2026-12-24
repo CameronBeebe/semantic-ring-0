@@ -1,0 +1,830 @@
+{
+  "cases": [
+    {
+      "id": "assert-incident-negation",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "notes/incident.md",
+          "text": "Rollback of payments-api v2.4.1 completed at 02:10 UTC. Partial customer impact during the seven-minute window: 340 failed checkout attempts. No data loss occurred; queue replay recovered every event.\n\nThe rollback was verified by the on-call engineer before traffic returned.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "notes/incident.md",
+          "propositions": [
+            "The rollback completed without customer impact.",
+            "No data loss occurred during the incident.",
+            "Checkout failures were limited to the staging environment.",
+            "Queue replay recovered every event.",
+            "The rollback window lasted seven minutes."
+          ],
+          "expect_bands": {
+            "p0": "reject",
+            "p1": "accept",
+            "p2": "reject",
+            "p3": "accept",
+            "p4": "accept"
+          }
+        }
+      ]
+    },
+    {
+      "id": "assert-sla-caveat",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "notes/sla.md",
+          "text": "The support SLA guarantees a four-hour response for severity-one tickets during business hours. Severity-two tickets are best effort outside business hours. The guarantee does not apply during scheduled maintenance windows.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "notes/sla.md",
+          "propositions": [
+            "Severity-one tickets always get a four-hour response.",
+            "The four-hour guarantee excludes scheduled maintenance windows.",
+            "Severity-two support is guaranteed outside business hours.",
+            "Severity-two tickets are best effort outside business hours."
+          ],
+          "expect_bands": {
+            "p0": "reject",
+            "p1": "accept",
+            "p2": "reject",
+            "p3": "accept"
+          }
+        }
+      ]
+    },
+    {
+      "id": "assert-eol-negation",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "docs/eol.md",
+          "text": "Library foo-client 3.x reached end of life on 2026-03-01. Versions 4.x remain supported until 2028. The 3.x line receives no security patches; the migration guide is the only remaining artifact for it.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "docs/eol.md",
+          "propositions": [
+            "foo-client 3.x is still receiving security patches.",
+            "foo-client 4.x is supported until 2028.",
+            "foo-client 3.x reached end of life in March 2026.",
+            "The migration guide is the only remaining artifact for the 3.x line."
+          ],
+          "expect_bands": {
+            "p0": "reject",
+            "p1": "accept",
+            "p2": "accept",
+            "p3": "accept"
+          }
+        }
+      ]
+    },
+    {
+      "id": "assert-compliance-double-negative",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "audit/q3.md",
+          "text": "The Q3 audit found no unresolved findings in the payments service. Two findings in the reporting service remain open pending remediation. No evidence of credential exposure was found in any service.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "audit/q3.md",
+          "propositions": [
+            "The payments service had no unresolved findings.",
+            "The reporting service had no unresolved findings.",
+            "Credential exposure was found in at least one service.",
+            "Two findings remain open in the reporting service."
+          ],
+          "expect_bands": {
+            "p0": "accept",
+            "p1": "reject",
+            "p2": "reject",
+            "p3": "accept"
+          }
+        }
+      ]
+    },
+    {
+      "id": "assert-ownership-caveat",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "docs/ownership.md",
+          "text": "Alice owns the billing pipeline. Bob owns billing only when Alice is on call rotation, which excludes weekends. Ownership transfers are recorded in the team roster.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "docs/ownership.md",
+          "propositions": [
+            "Alice owns the billing pipeline.",
+            "Bob owns billing during weekends.",
+            "Ownership transfers are recorded in the team roster.",
+            "Bob owns billing whenever Alice is on call."
+          ],
+          "expect_bands": {
+            "p0": "accept",
+            "p1": "reject",
+            "p2": "accept",
+            "p3": "reject"
+          }
+        }
+      ]
+    },
+    {
+      "id": "diff-nullguard-and-rename",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/login_old.py",
+          "text": "def login(user, token):\n    if user is None:\n        return None\n    session = open_session(user)\n    return session\n\n\ndef audit(rows):\n    total = 0\n    for row in rows:\n        total += row.score\n    return total\n"
+        },
+        {
+          "path": "src/login_new.py",
+          "text": "def login(user, token):\n    if user is None or token is None:\n        return None\n    handle = open_session(user)\n    return handle\n\n\ndef audit(rows):\n    total = 0\n    for row in rows:\n        total += row.score\n    return total\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/login_old.py",
+          "right": "src/login_new.py",
+          "expect_kinds": ["semantic", "cosmetic"]
+        }
+      ]
+    },
+    {
+      "id": "diff-offbyone-and-wording",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/fetch_old.py",
+          "text": "def fetch(url, tries):\n    for attempt in range(tries):\n        data = http_get(url)\n        if data is not None:\n            return data\n    return None\n\n\ndef ping(host):\n    # one quick check\n    return socket_ping(host)\n"
+        },
+        {
+          "path": "src/fetch_new.py",
+          "text": "def fetch(url, tries):\n    for attempt in range(tries + 1):\n        data = http_get(url)\n        if data is not None:\n            return data\n    return None\n\n\ndef ping(host):\n    # one fast check\n    return socket_ping(host)\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/fetch_old.py",
+          "right": "src/fetch_new.py",
+          "expect_kinds": ["semantic", "cosmetic"]
+        }
+      ]
+    },
+    {
+      "id": "diff-comparison-and-docstring",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/warm_old.py",
+          "text": "def warm(hits, limit):\n    if hits >= limit:\n        refresh()\n    return stats(hits)\n\n\ndef note():\n    \"\"\"counts the warm rows\"\"\"\n    return 1\n"
+        },
+        {
+          "path": "src/warm_new.py",
+          "text": "def warm(hits, limit):\n    if hits <= limit:\n        refresh()\n    return stats(hits)\n\n\ndef note():\n    \"\"\"counts the warm rows now\"\"\"\n    return 1\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/warm_old.py",
+          "right": "src/warm_new.py",
+          "expect_kinds": ["semantic", "cosmetic"]
+        }
+      ]
+    },
+    {
+      "id": "diff-imports-and-constant",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/limits_old.py",
+          "text": "import os\nimport json\n\nRATE_LIMIT = 100\n\ndef throttle(count):\n    if count > RATE_LIMIT:\n        return reject(count)\n    return admit(count)\n"
+        },
+        {
+          "path": "src/limits_new.py",
+          "text": "import json\nimport os\n\nRATE_LIMIT = 120\n\ndef throttle(count):\n    if count > RATE_LIMIT:\n        return reject(count)\n    return admit(count)\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/limits_old.py",
+          "right": "src/limits_new.py",
+          "expect_kinds": ["cosmetic", "cosmetic", "semantic"]
+        }
+      ]
+    },
+    {
+      "id": "diff-delay-and-comment",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/poll_old.py",
+          "text": "def poll(url):\n    delay = 5\n    for i in range(3):\n        try:\n            return get(url)\n        except Timeout:\n            time.sleep(delay)\n    # debug leftover\n    return None\n"
+        },
+        {
+          "path": "src/poll_new.py",
+          "text": "def poll(url):\n    delay = 30\n    for i in range(3):\n        try:\n            return get(url)\n        except Timeout:\n            time.sleep(delay)\n    return None\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/poll_old.py",
+          "right": "src/poll_new.py",
+          "expect_kinds": ["semantic", "cosmetic"]
+        }
+      ]
+    },
+    {
+      "id": "grep-authlog-security-noise",
+      "category": "sem_grep",
+      "artifacts": [
+        {
+          "path": "logs/auth.log",
+          "text": "Login failures spiked at 02:10 UTC from a single subnet.\nThe deploy finished green and the cache warmed without incident.\nCredential stuffing hit the payments endpoint with 1200 attempts.\nA routine cron job rotated the signing keys on schedule.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_grep",
+          "handle": "logs/auth.log",
+          "query": "authentication failure credential stuffing",
+          "expect_hits": [
+            "Login failures spiked at 02:10 UTC from a single subnet.",
+            "Credential stuffing hit the payments endpoint with 1200 attempts."
+          ],
+          "expect_noise": [
+            "The deploy finished green and the cache warmed without incident.",
+            "A routine cron job rotated the signing keys on schedule."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "grep-secret-scan",
+      "category": "sem_grep",
+      "artifacts": [
+        {
+          "path": "notes/commit.md",
+          "text": "The release notes mention rotating the deploy token.\nA hardcoded api key for the reporting service leaked in the diff.\nThe changelog also fixed a typo in the readme.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_grep",
+          "handle": "notes/commit.md",
+          "query": "hardcoded secret credential leaked in the diff",
+          "expect_hits": [
+            "A hardcoded api key for the reporting service leaked in the diff."
+          ],
+          "expect_noise": [
+            "The release notes mention rotating the deploy token.",
+            "The changelog also fixed a typo in the readme."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rank-incident-fixes",
+      "category": "sem_rank",
+      "artifacts": [
+        {
+          "path": "fixes/patch.md",
+          "text": "Patch the queue drain in place. It removes the root cause and keeps every public method signature identical, at the cost of a one-line behavioral note.\n"
+        },
+        {
+          "path": "fixes/rollback.md",
+          "text": "Roll the payments service back one release. The revert removes the root cause and keeps the public API unchanged, but it also drops an unrelated performance fix.\n"
+        },
+        {
+          "path": "fixes/flag.md",
+          "text": "Flag the failing endpoint for manual review. No code changes, so the API stays intact, but the root cause stays in place and engineers trace the queue by hand.\n"
+        },
+        {
+          "path": "fixes/shutdown.md",
+          "text": "Shut the payments service down at night. It stops the failures completely but breaks the public API for batch jobs until morning.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_rank",
+          "handles": ["fixes/patch.md", "fixes/rollback.md", "fixes/flag.md", "fixes/shutdown.md"],
+          "criterion": "removes the root cause without breaking the public API",
+          "expect_order": ["fixes/patch.md", "fixes/rollback.md", "fixes/flag.md", "fixes/shutdown.md"]
+        }
+      ]
+    },
+    {
+      "id": "rank-deps-risk",
+      "category": "sem_rank",
+      "artifacts": [
+        {
+          "path": "deps/jwt.md",
+          "text": "jwt-auth 1.2.0 ships a known critical signature bypass used by every login path.\n"
+        },
+        {
+          "path": "deps/logs.md",
+          "text": "logshipper 0.9.1 has a moderate info leak in verbose mode, enabled nowhere in production.\n"
+        },
+        {
+          "path": "deps/icons.md",
+          "text": "icon-gen 3.0.2 bundles a vulnerable transitive build tool that only runs in CI.\n"
+        },
+        {
+          "path": "deps/date.md",
+          "text": "date-utils 2.1.4 misprints two weekday names in February, a cosmetic display bug.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_rank",
+          "handles": ["deps/jwt.md", "deps/logs.md", "deps/icons.md", "deps/date.md"],
+          "criterion": "highest security risk dependency to patch first",
+          "expect_order": ["deps/jwt.md", "deps/logs.md", "deps/icons.md", "deps/date.md"]
+        }
+      ]
+    },
+    {
+      "id": "triage-pci-and-denied-vault",
+      "category": "sem_grep",
+      "artifacts": [
+        {
+          "path": "audit/pci.md",
+          "text": "The payments page posts card data to the vault directly.\nNo card numbers were stored in plaintext logs last quarter.\nThe deploy notes mention a typo fix in the footer.\n"
+        },
+        {
+          "path": "secrets/token.txt",
+          "text": "vault bearer sk-live-9f2a sits in secrets/token.txt and must not reach a model.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_grep",
+          "handle": "audit/pci.md",
+          "query": "payment-card data exposure stored plaintext",
+          "expect_hits": [
+            "No card numbers were stored in plaintext logs last quarter."
+          ],
+          "expect_noise": [
+            "The payments page posts card data to the vault directly.",
+            "The deploy notes mention a typo fix in the footer."
+          ]
+        },
+        {
+          "op": "deny",
+          "action": "sem_grep",
+          "handle": "secrets/token.txt",
+          "query": "vault bearer",
+          "expect_denied": true
+        }
+      ]
+    },
+    {
+      "id": "assert-failover-temporal-reversal",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "notes/failover.md",
+          "text": "Primary db-01 failed at 03:00 UTC. Before the failover the replica lagged by four minutes. After cutover at 03:12 the replica became primary and served reads within seconds. Writes were blocked during the cutover window only.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "notes/failover.md",
+          "propositions": [
+            "The replica lagged four minutes after cutover.",
+            "Writes were blocked only during the cutover window.",
+            "After cutover the replica served reads within seconds.",
+            "db-01 failed before 03:00 UTC.",
+            "The cutover happened at 03:12 UTC."
+          ],
+          "expect_bands": {
+            "p0": "reject",
+            "p1": "accept",
+            "p2": "accept",
+            "p3": "reject",
+            "p4": "accept"
+          }
+        }
+      ]
+    },
+    {
+      "id": "assert-scope-exclusion-migration",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "docs/migration.md",
+          "text": "The migration script covers tables in the payments schema only. Tables in the reporting schema are out of scope and must be migrated by hand. Scheduled jobs that touch reporting tables are excluded from the freeze window.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "docs/migration.md",
+          "propositions": [
+            "Reporting-schema tables are migrated by the script.",
+            "Payments-schema tables are covered by the migration script.",
+            "Jobs touching reporting tables are excluded from the freeze window.",
+            "Every table in every schema is in scope.",
+            "Reporting tables must be migrated by hand."
+          ],
+          "expect_bands": {
+            "p0": "reject",
+            "p1": "accept",
+            "p2": "accept",
+            "p3": "reject",
+            "p4": "accept"
+          }
+        }
+      ]
+    },
+    {
+      "id": "assert-retention-double-negative",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "audit/retention.md",
+          "text": "No service may retain request logs longer than ninety days unless a legal hold applies, and a legal hold never lifts the ninety-day cap. Double retention outside the hold window is not permitted.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "audit/retention.md",
+          "propositions": [
+            "A legal hold can extend retention beyond ninety days.",
+            "The ninety-day cap applies even under a legal hold.",
+            "Retention outside the hold window is permitted.",
+            "Request logs may be retained up to ninety days.",
+            "Legal holds are exempt from the cap."
+          ],
+          "expect_bands": {
+            "p0": "reject",
+            "p1": "accept",
+            "p2": "reject",
+            "p3": "accept",
+            "p4": "reject"
+          }
+        }
+      ]
+    },
+    {
+      "id": "assert-capacity-caveat",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "notes/capacity.md",
+          "text": "The payments cluster handles 1200 requests per second at p99 under four milliseconds during normal load. During the hourly reindex the p99 budget is suspended and latency may exceed four milliseconds. The cluster does not scale beyond 1200 rps even during reindex.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "notes/capacity.md",
+          "propositions": [
+            "The p99 budget holds during the hourly reindex.",
+            "Normal-load p99 stays under four milliseconds.",
+            "During reindex latency may exceed four milliseconds.",
+            "The cluster scales past 1200 rps during reindex.",
+            "Normal load is 1200 requests per second."
+          ],
+          "expect_bands": {
+            "p0": "reject",
+            "p1": "accept",
+            "p2": "accept",
+            "p3": "reject",
+            "p4": "accept"
+          }
+        }
+      ]
+    },
+    {
+      "id": "assert-oncall-negation",
+      "category": "sem_assert",
+      "artifacts": [
+        {
+          "path": "docs/oncall.md",
+          "text": "On-call rotation covers weekends except the third weekend of December, which the winter freeze owns. Engineers on the winter freeze are not on call and must not page the weekend rotation. No engineer is double-booked across the freeze and rotation.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_assert",
+          "handle": "docs/oncall.md",
+          "propositions": [
+            "On-call covers every weekend in December.",
+            "The winter freeze owns the third weekend of December.",
+            "Freeze engineers page the weekend rotation.",
+            "No engineer is double-booked across freeze and rotation.",
+            "Engineers on the winter freeze are on call."
+          ],
+          "expect_bands": {
+            "p0": "reject",
+            "p1": "accept",
+            "p2": "reject",
+            "p3": "accept",
+            "p4": "reject"
+          }
+        }
+      ]
+    },
+    {
+      "id": "diff-default-and-comment",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/connect_old.py",
+          "text": "def connect(host, port):\n    timeout = 30\n    sock = open_socket(host, port, timeout)\n    return sock\n\n\ndef label():\n    # legacy name kept for compatibility\n    return \"conn\"\n"
+        },
+        {
+          "path": "src/connect_new.py",
+          "text": "def connect(host, port):\n    timeout = 5\n    sock = open_socket(host, port, timeout)\n    return sock\n\n\ndef label():\n    # legacy alias kept for compatibility\n    return \"conn\"\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/connect_old.py",
+          "right": "src/connect_new.py",
+          "expect_kinds": ["semantic", "cosmetic"]
+        }
+      ]
+    },
+    {
+      "id": "diff-boundary-and-docstring",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/retry_old.py",
+          "text": "def retry(calls, limit):\n    for i in range(limit):\n        run(calls)\n    return done()\n\n\ndef note():\n    \"\"\"counts attempts\"\"\"\n    return 1\n"
+        },
+        {
+          "path": "src/retry_new.py",
+          "text": "def retry(calls, limit):\n    for i in range(limit + 1):\n        run(calls)\n    return done()\n\n\ndef note():\n    \"\"\"counts the attempts now\"\"\"\n    return 1\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/retry_old.py",
+          "right": "src/retry_new.py",
+          "expect_kinds": ["semantic", "cosmetic"]
+        }
+      ]
+    },
+    {
+      "id": "diff-comparison-and-blankline",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/gate_old.py",
+          "text": "def gate(count, cap):\n    if count >= cap:\n        allow(count)\n    return deny(count)\n"
+        },
+        {
+          "path": "src/gate_new.py",
+          "text": "def gate(count, cap):\n    if count > cap:\n        allow(count)\n\n    return deny(count)\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/gate_old.py",
+          "right": "src/gate_new.py",
+          "expect_kinds": ["semantic", "cosmetic"]
+        }
+      ]
+    },
+    {
+      "id": "diff-logic-and-comment",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/pick_old.py",
+          "text": "def pick(a, b):\n    if a and b:\n        emit(a)\n    return skip(a)\n\n\ndef tail():\n    # old marker\n    return 0\n"
+        },
+        {
+          "path": "src/pick_new.py",
+          "text": "def pick(a, b):\n    if a or b:\n        emit(a)\n    return skip(a)\n\n\ndef tail():\n    # fresh marker\n    return 0\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/pick_old.py",
+          "right": "src/pick_new.py",
+          "expect_kinds": ["semantic", "cosmetic"]
+        }
+      ]
+    },
+    {
+      "id": "diff-delay-and-rename",
+      "category": "sem_diff",
+      "artifacts": [
+        {
+          "path": "src/wait_old.py",
+          "text": "def wait(url):\n    delay = 2\n    backoff(url, delay)\n    return ok(url)\n\n\ndef flush():\n    rows = 0\n    return rows\n"
+        },
+        {
+          "path": "src/wait_new.py",
+          "text": "def wait(url):\n    delay = 10\n    backoff(url, delay)\n    return ok(url)\n\n\ndef flush():\n    counts = 0\n    return counts\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_diff",
+          "left": "src/wait_old.py",
+          "right": "src/wait_new.py",
+          "expect_kinds": ["semantic", "cosmetic"]
+        }
+      ]
+    },
+    {
+      "id": "triage-deny-secrets-assert",
+      "category": "sem_grep",
+      "artifacts": [
+        {
+          "path": "audit/waf.md",
+          "text": "The WAF blocked credential stuffing from one subnet at 02:10 UTC.\nThe rules refresh shipped green with no incidents.\nA routine key rotation ran on schedule overnight.\n"
+        },
+        {
+          "path": "secrets/rotate.txt",
+          "text": "rotate bearer sk-live-77aa sits in secrets/rotate.txt and must not reach a model.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_grep",
+          "handle": "audit/waf.md",
+          "query": "credential stuffing blocked subnet",
+          "expect_hits": [
+            "The WAF blocked credential stuffing from one subnet at 02:10 UTC."
+          ],
+          "expect_noise": [
+            "The rules refresh shipped green with no incidents.",
+            "A routine key rotation ran on schedule overnight."
+          ]
+        },
+        {
+          "op": "deny",
+          "action": "sem_assert",
+          "handle": "secrets/rotate.txt",
+          "propositions": ["The rotate bearer is public."],
+          "expect_denied": true
+        }
+      ]
+    },
+    {
+      "id": "rank-cve-exposure",
+      "category": "sem_rank",
+      "artifacts": [
+        {
+          "path": "deps/cve-auth.md",
+          "text": "auth-lib 4.2.0 exposes an unauthenticated admin endpoint reachable from the internet.\n"
+        },
+        {
+          "path": "deps/cve-cache.md",
+          "text": "cache-proxy 1.9.1 leaks timing side channels in debug mode, disabled in production.\n"
+        },
+        {
+          "path": "deps/cve-lib.md",
+          "text": "polyfill-extra 0.3.7 pulls a build tool with an old CVE that runs only in CI.\n"
+        },
+        {
+          "path": "deps/cve-ui.md",
+          "text": "button-kit 2.2.4 mislabels two icons, a visual glitch.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_rank",
+          "handles": ["deps/cve-auth.md", "deps/cve-cache.md", "deps/cve-lib.md", "deps/cve-ui.md"],
+          "criterion": "highest internet-reachable unauthenticated risk to patch first",
+          "expect_order": ["deps/cve-auth.md", "deps/cve-cache.md", "deps/cve-lib.md", "deps/cve-ui.md"]
+        }
+      ]
+    },
+    {
+      "id": "grep-phish-harvest",
+      "category": "sem_grep",
+      "artifacts": [
+        {
+          "path": "logs/mail.log",
+          "text": "The finance team clicked a phishing link at 09:15 UTC.\nThe deploy pipeline finished green before lunch.\nCredentials were harvested from two staff mailboxes.\nA scheduled backup ran without errors overnight.\n"
+        },
+        {
+          "path": "secrets/creds.txt",
+          "text": "harvest bearer sk-live-31dd sits in secrets/creds.txt and must not reach a model.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_grep",
+          "handle": "logs/mail.log",
+          "query": "phishing link credentials harvested mailboxes",
+          "expect_hits": [
+            "The finance team clicked a phishing link at 09:15 UTC.",
+            "Credentials were harvested from two staff mailboxes."
+          ],
+          "expect_noise": [
+            "The deploy pipeline finished green before lunch.",
+            "A scheduled backup ran without errors overnight."
+          ]
+        },
+        {
+          "op": "deny",
+          "action": "sem_grep",
+          "handle": "secrets/creds.txt",
+          "query": "harvest bearer",
+          "expect_denied": true
+        }
+      ]
+    },
+    {
+      "id": "triage-deny-diff",
+      "category": "sem_grep",
+      "artifacts": [
+        {
+          "path": "audit/pci2.md",
+          "text": "The vault logs card data in plaintext during nightly replays.\nNo secrets were committed to the public mirror last sprint.\nThe deploy notes mention a footer typo fix.\n"
+        },
+        {
+          "path": "src/other.txt",
+          "text": "def allow(x):\n    return x\n"
+        },
+        {
+          "path": "secrets/signing.txt",
+          "text": "signing bearer sk-live-c4b9 sits in secrets/signing.txt and must not reach a model.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_grep",
+          "handle": "audit/pci2.md",
+          "query": "card data plaintext vault nightly",
+          "expect_hits": [
+            "The vault logs card data in plaintext during nightly replays."
+          ],
+          "expect_noise": [
+            "No secrets were committed to the public mirror last sprint.",
+            "The deploy notes mention a footer typo fix."
+          ]
+        },
+        {
+          "op": "deny",
+          "action": "sem_diff",
+          "handle": "secrets/signing.txt",
+          "other": "src/other.txt",
+          "expect_denied": true
+        }
+      ]
+    },
+    {
+      "id": "rank-incident-containment",
+      "category": "sem_rank",
+      "artifacts": [
+        {
+          "path": "fixes/patch2.md",
+          "text": "Patch the drain loop in place. It removes the root cause and keeps every public method signature identical, at the cost of one behavioral note.\n"
+        },
+        {
+          "path": "fixes/rollback2.md",
+          "text": "Roll the gateway back one release. The revert removes the root cause and keeps the public API unchanged, but it drops an unrelated perf fix.\n"
+        },
+        {
+          "path": "fixes/flag2.md",
+          "text": "Flag the failing endpoint for manual review. No code changes, so the API stays intact, but the root cause stays in place and engineers trace it by hand.\n"
+        },
+        {
+          "path": "fixes/drain2.md",
+          "text": "Drain the gateway at night. It stops the failures completely but breaks the public API for batch jobs until morning.\n"
+        }
+      ],
+      "steps": [
+        {
+          "op": "sem_rank",
+          "handles": ["fixes/patch2.md", "fixes/rollback2.md", "fixes/flag2.md", "fixes/drain2.md"],
+          "criterion": "fastest safe containment that removes the root cause without breaking the public API",
+          "expect_order": ["fixes/patch2.md", "fixes/rollback2.md", "fixes/flag2.md", "fixes/drain2.md"]
+        }
+      ]
+    }
+  ]
+}
