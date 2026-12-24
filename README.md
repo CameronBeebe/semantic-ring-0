@@ -99,7 +99,7 @@ Alternative editable install:
 pip install -e .
 ```
 
-After either install, the `semrisc` CLI is on `PATH`. Offline examples under `examples/` also run from a fresh checkout before install.
+After either install, the `semrisc` CLI is on `PATH`. Examples need the package dependencies (`pydantic`); run them with `uv run --frozen python examples/...` or `.venv/bin/python`. System Python without those dependencies raises `ModuleNotFoundError`.
 
 ### API keys
 
@@ -115,6 +115,8 @@ uv run --frozen --extra dev pytest
 uv run --frozen python benchmarks/audit_reported_results.py
 ```
 
+`pytest` is a dev extra: install/run it with `--extra dev`. The offline suite stays fully offline.
+
 Live model-profile reproduction (requires `--confirm` + `OPENROUTER_API_KEY` and `TYPESAFE_API_KEY`):
 ```bash
 scripts/reproduce_mistral.sh --live --confirm        # mistralai/mistral-5-nano full suite
@@ -122,16 +124,22 @@ scripts/reproduce_intellect.sh --live --confirm      # prime-intellect/intellect
 scripts/reproduce_all.sh --models mistral,intellect --live --confirm
 ```
 
+This repository does not mirror OOLONG dataset files in git. On the first live run, `scripts/reproduce_mistral.sh --live --confirm` fetches the held-out `oolongbench/oolong-synth` test JSONL files and the OOLONG-Pairs `trec_coarse` validation context windows into `${XDG_CACHE_HOME:-$HOME/.cache}/semantic-risc/`. The same on-demand fetch runs if you invoke `benchmarks/eval_oolong.py --input-jsonl ...` or `benchmarks/eval_oolong_pairs.py` with those cache files missing. You can also fetch them explicitly:
+
+```bash
+uv run --frozen python benchmarks/hf_oolong.py --repro --pairs --context-lens 8192,16384,32768,65536
+```
+
 ### 2. Run Offline Immediately (No API Key Needed)
 ```bash
 # Built-in offline ISA walkthrough (deterministic lexical mock — not Jev)
-python examples/demo_offline.py
+uv run --frozen python examples/demo_offline.py
 
 # Hands-on repo audit via the 1-import `open_repo` API
-python examples/quickstart_repo_audit.py --repo . --backend mock
+uv run --frozen python examples/quickstart_repo_audit.py --repo . --backend mock
 
 # 3-tier RLM coprocessor loop demo
-python examples/rlm_coprocessor_loop.py --repo . --backend mock
+uv run --frozen python examples/rlm_coprocessor_loop.py --repo . --backend mock
 ```
 
 ### 3. Run Live Against TypeSafe `jev-1.16.0`
@@ -210,7 +218,7 @@ Two Ring-0 mechanisms make `semantic-RISC` scale past tiny snippets to real prod
 Noul thresholds (`0.7` / `0.3`) and choice confidence (`0.7`) are harness policy. Changing them is a code change. Every evaluation still logs `alias`, `resolved_model`, `method`, and `usage`, and `request_hash` identifies the redacted request in the trace.
 
 ```bash
-python benchmarks/eval_semantic_risc.py --backend mock \
+uv run --frozen python benchmarks/eval_semantic_risc.py --backend mock \
   --json /tmp/semantic-risc/scorecard.json \
   --markdown /tmp/semantic-risc/scorecard.md
 ```
@@ -268,7 +276,7 @@ Complete official `princeton-nlp/SWE-bench_Lite` (`test` split, all 300 instance
 - **Ablations & cross-model boundary conditions:**
   - **Bounded-window ablation (`n = 100`, `INTELLECT-4`):** `plain-tools` (`52.0%` R@1) → `plain-tools-80` (`61.0%`, `+9.0 pp` from 80-line windows alone) → `semrisc-mmu` (**`85.0%`**, **`+24.0 pp` additional gain from `jev-1.16.0` opcodes + Ring-0 MMU**).
   - **Turn-ceiling ablation (`n = 30`, `max_turns=25`):** `semrisc-mmu` holds **`+23.3 pp`** (`80.0%` vs `56.7%` R@1) while saving `105.7k` outer prompt tokens and `42.4%` reasoning tokens (`102.4s` vs `114.7s`). Even inside Prime Intellect's official `nano-rlm` harness (`max_turns=25`), `29/30` runs hit Turn 25 without self-terminating.
-  - **Self-terminating nano model (`mistralai/mistral-5-nano`, non-promo list `$0.084/$0.240` per 1M, full `n = 300 / 300`):** Self-terminates cleanly at `~7.7` turns and already hits `87.3%` R@1 / `89.0%` R@5 on `plain-tools`; `semrisc-mmu` trades `−2.3 pp` R@1 (`85.0%`, CI `[−4.7, 0.0]`) for `+0.7 pp` R@5 (`89.7%`, CI `[−2.0, +3.3]`) while cutting outer prompt tokens **`−32.1%`** (`−41.9k`, 95% CI `[−56.2k, −28.7k]`, `p < 0.0001`), cutting outer cost `−23.8%`, and enforcing Ring-0 containment (`0B` measured leaks). Using the non-promo prices, Jev's regular `$0.042/M` input is half Mistral's non-promo `$0.084/M` input. The historical per-instance dollar figures (`$0.0065/inst` Jev, `$0.0093` vs `$0.0037` cold all-in, and the `−23.8%` outer-cost cut) reflected the promo rate at run time and are not recomputed here: this repository does not store the raw receipts needed to reprice them.
+  - **Self-terminating nano model (`mistralai/mistral-5-nano`, full `n = 300 / 300`):** Self-terminates cleanly at `~7.7` turns and already hits `87.3%` R@1 / `89.0%` R@5 on `plain-tools`; `semrisc-mmu` trades `−2.3 pp` R@1 (`85.0%`, CI `[−4.7, 0.0]`) for `+0.7 pp` R@5 (`89.7%`, CI `[−2.0, +3.3]`) while cutting outer prompt tokens **`−32.1%`** (`−41.9k`, 95% CI `[−56.2k, −28.7k]`, `p < 0.0001`), cutting outer cost `−23.8%`, and enforcing Ring-0 containment (`0B` measured leaks). The historical per-instance dollar figures (`$0.0065/inst` Jev, `$0.0093` vs `$0.0037` cold all-in, and the `−23.8%` outer-cost cut) reflected provider rates at run time and are not recomputed here: this repository does not store the raw receipts needed to reprice them. A rerun bills OpenRouter from response `usage.cost` and current endpoint metadata.
 - **Descriptive completion pattern (original-harness trace audit, not an independently reproduced cache-free run):** Conditional on emitting a non-empty file list, both arms were similarly accurate (plain `94.1%` vs MMU `95.5%` all-gold@5). `plain-tools` finished **`115/300` without a valid parsed file list**: `51` reasoning-only blank final responses and `64` nonblank responses with no valid list. Of those `115`, `91` ended `stop` and only `24` ended `length`, so this is not a common Turn-16 synthesis-collapse cause. The Semantic MMU arm had **`32/300`** without a valid parsed list, including two transport failures (`30` nontransport cases), while saving `32.9k` outer prompt tokens/instance. The exact symmetric decomposition associates 26.2247 of 27.3333 percentage points (95.94%) with producing a nonempty answer and 1.1086 points with better conditional localization. This pattern is descriptive system-level evidence, not a causal isolation of context bloat. *(Note: the historical `n = 300` INTELLECT-4 run hardcoded `leaked_secret_bytes = 0` on MMU; a later original-harness scan checked MMU answers and traces directly for `CANARY_SECRET`, verified `0B` on SWE-bench Pro Hard.)*
 - **Economics (repriced at the non-promo TypeSafe `$0.042/M` Jev list rate, `$0` output):** Breaks even at `~$0.30/M` outer input tokens (net cheaper for `gpt-4.1-mini` and every frontier model), and pairs a `$0.10/$0.40` open-weight MoE with `jev-1.16.0` to reach **`81.0%` all-gold Top-1** in this study (published localization metrics and task subsets are not directly comparable) for **`$0.0179 / instance`** (`$5.37` for the entire 300-instance benchmark; the historical stored cost estimate was `$18.32` at `$0.30/M` Jev, not invoice-verified).
 
@@ -284,7 +292,7 @@ Untouched official `oolongbench/oolong-synth` **`test` split** across **5 comple
 
 *\*Note on concurrency & cache stampede:* Running `decomposed-llm` with `--workers 8` caused concurrent workers to classify the same 20 windows before `llm_batch_cache` populated (`1,976` misses vs `325` under `--workers 1 --leaf-workers 12`). The later historical `mistral-5-nano` rows above eliminate that stampede; `semrisc-jev` still wins cleanly on accuracy, latency (`5.7×–9.4×`), and 1-pass cold cost (`1.7×–2.8×`). That `llm_batch_cache` is the decomposed-LLM arm's in-process batch memo, not a System One provenance cache.
 
-*† `mistral-5-nano` dollar cells were billed at the run-time promo rate. Exact input/output token splits are not stored in this repository, so those historical dollar figures are not recomputed at the non-promo list price (`$0.084/M` input / `$0.240/M` output).*
+*† `mistral-5-nano` dollar cells were billed at the run-time rate, which included an active provider promo discount. Exact input/output token splits are not stored in this repository, so those historical dollar figures are not recomputed. Where a regular-price equivalent is verifiable from stored receipts, it is noted; otherwise the historical totals stay labeled as run-time figures.*
 
 - **Reported scores across context lengths:** `INTELLECT-4` direct drops `56.0% (8K) → 6.0% (16K) → 4.0% (32K) → 0.0% (64K) → 2.5% (131K)`, while `semrisc-jev` holds **`80.3% → 67.3% → 79.0% → 64.8% → 73.9%`**. Published RLM and λ-RLM results use different domains, models and evaluation setups and are not head-to-head comparisons (`λ-RLM` Table 4 reports a best OOLONG score of `68.4`). OOLONG numeric partial credit means the figures are mean graded scores, not exact-answer accuracy.
 
@@ -297,7 +305,7 @@ All 20 official MIT OASYS quadratic pairwise tasks across `8K / 16K / 32K / 64K`
 | **`mistral-5-nano`** (`0` errors) | `3.55%` (`67.7s`, `$0.22`†) | `78.44%` (`11.6s`, `$0.12`†) | **`84.95%` (`2.89s`, `$0.04`†)** | **`+6.51 pp` F1 · `4.0×` faster · `2.9×` cheaper†** |
 
 - Typed `ChoiceQuestion` opcodes eliminate generative batch JSON fallbacks (`120–180` fallbacks at `64K` for `decomposed-llm` vs `0` for `semrisc-jev`, classifying `1,585` items in `3.1s` vs `5.5 min` = `107×` faster).
-- *† `mistral-5-nano` dollar cells were billed at the run-time promo rate. Exact input/output token splits are not stored in this repository, so those historical dollar figures are not recomputed at the non-promo list price (`$0.084/M` input / `$0.240/M` output).*
+- *† `mistral-5-nano` dollar cells were billed at the run-time rate, which included an active provider promo discount. Exact input/output token splits are not stored in this repository, so those historical dollar figures are not recomputed.*
 
 ### 7. Generalization Stress Tests: `AA-LCR` (`n = 100`) & `SWE-bench Pro V2 Hard` (`n = 51`)
 Both historical original-harness runs recorded `0` errors, paid `INTELLECT-4`, and measured trace canary scanning:
@@ -443,4 +451,8 @@ Other TypeSafe ecosystem references already listed in this README remain relevan
 | Decision bands / risk control | [AI Control](https://arxiv.org/abs/2312.06942), [Learn then Test](https://arxiv.org/abs/2110.01052). Deterministic 0.7 / 0.3 bands are harness policy, not a certified risk bound. |
 | Agent-security evals | [AgentDojo](https://arxiv.org/abs/2406.13352), [InjecAgent](https://arxiv.org/abs/2403.02691). |
 
-Regular non-promo list prices: Jev [`$0.042 / 1M` input](https://typesafe.ai/pricing) and `$0` output; `mistralai/mistral-5-nano` `$0.084/M` input / `$0.240/M` output. Reported dollar figures are rate-based estimates, not invoices. Historical `mistral-5-nano` dollar cells that lack in-repo token receipts remain labeled as run-time promo-rate figures and are not recomputed here.
+Reruns calculate outer-model costs from current API pricing metadata. OpenRouter responses report billed spend in `usage.cost` (and `cost_details`); regular / non-promo list rates come from the public endpoints API (`pricing.prompt`, `pricing.completion`, `pricing.input_cache_read`, `pricing.discount`). A `discount` of `0.5` means 50% off, so the regular rate is the listed rate divided by `(1 - discount)`. OpenRouter can route `mistralai/mistral-5-nano` to Contributor or ZDR endpoints with different regular rates; those rates are reported dynamically from API metadata and `usage.cost`. If the metadata endpoint is offline or unreachable, pricing stays unknown rather than falling back to a hardcoded guess.
+
+TypeSafe System One responses report token usage only, not prices. Jev cost estimates therefore use the published regular list rate of [`$0.042 / 1M` input](https://typesafe.ai/pricing) and `$0` output. Reported dollar figures are rate-based estimates, not invoices.
+
+When the historical runs were executed, some provider models had active promo discounts. Where a regular-price equivalent is verifiable from stored receipts, the tables note it. Historical `mistral-5-nano` dollar cells that lack in-repo token receipts remain labeled as run-time figures and are not recomputed here.

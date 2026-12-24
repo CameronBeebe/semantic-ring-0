@@ -1,11 +1,11 @@
 """Hands-on quickstart: audit any local repo with `open_repo` and Ring-0.
 
 Run offline (no API key):
-    python examples/quickstart_repo_audit.py --repo . --backend mock
+    uv run --frozen python examples/quickstart_repo_audit.py --repo . --backend mock
 
 Run live on TypeSafe jev-1.16.0:
     export TYPESAFE_API_KEY=...
-    python examples/quickstart_repo_audit.py --repo . --backend jev
+    uv run --frozen python examples/quickstart_repo_audit.py --repo . --backend jev
 """
 
 from __future__ import annotations

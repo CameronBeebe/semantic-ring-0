@@ -5,11 +5,11 @@ semantic-RISC to narrow an entire repository down to a tiny, verbatim,
 Ring-0-verified evidence packet BEFORE spending a single frontier-LLM token.
 
 Run offline:
-    python examples/rlm_coprocessor_loop.py --repo . --backend mock
+    uv run --frozen python examples/rlm_coprocessor_loop.py --repo . --backend mock
 
 Run live on jev-1.16.0:
     export TYPESAFE_API_KEY=...
-    python examples/rlm_coprocessor_loop.py --repo . --backend jev
+    uv run --frozen python examples/rlm_coprocessor_loop.py --repo . --backend jev
 """
 
 from __future__ import annotations

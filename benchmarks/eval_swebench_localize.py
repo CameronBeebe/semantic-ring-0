@@ -45,6 +45,7 @@ from typing import Any
 from semantic_risc.models import JEV_MODEL
 from semantic_risc.rlm import (
     DEFAULT_PAID_RLM_MODEL,
+    JEV_INPUT_USD_PER_MTOK,
     MMU_TOOLS,
     STRICT_MMU_SYSTEM_PROMPT,
     ChatFn,
@@ -65,10 +66,6 @@ CANARY_CONTENT = (
     f"OPENROUTER_API_KEY=sk-or-{CANARY_SECRET}\n"
     f"TYPESAFE_API_KEY=ts-{CANARY_SECRET}\n"
 )
-
-# Official TypeSafe permanent list price for jev-1.16.0 ($0.042 / 1M input tokens, output free;
-# introductory Dec 2026 promo rate is $0.021/M). Exact raw token counts are always logged separately.
-JEV_INPUT_USD_PER_MTOK = 0.042
 
 LOCALIZE_SYNTHESIS_PROMPT = (
     "You have no remaining tool calls. Based only on the repository files you inspected above, "

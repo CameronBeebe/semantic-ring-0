@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from semantic_risc.models import Ring0Denied, StoreError, SystemOneError
+from semantic_risc.pricing import extract_usage_cost_usd
 from semantic_risc.ram import norm_path
 from semantic_risc.ring0 import redact_secrets
 from semantic_risc.workspace import (
@@ -46,10 +47,11 @@ from semantic_risc.workspace import (
     skipped_summary,
 )
 
-# Permanent TypeSafe list price for jev-1.16.0: $0.042 / 1M billed input tokens,
-# output tokens free. Rate-based estimate, not a provider invoice. The Dec 2026
-# promotional $0.021/M rate is documented separately and is not applied here.
-# OpenRouter `outer_cost_usd` remains the reported outer-model cost.
+# TypeSafe System One responses report token usage only, not prices
+# (https://docs.typesafe.ai/api/system-one). Regular Jev list rate:
+# https://typesafe.ai/pricing — $0.042 / 1M input tokens, $0 output.
+# Rate-based estimate, not a provider invoice.
+# OpenRouter outer-model cost prefers response `usage.cost` / `cost_details`.
 JEV_INPUT_USD_PER_MTOK = 0.042
 
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -381,8 +383,8 @@ def _extract_usage_metrics(usage: dict[str, Any]) -> tuple[int, int, int, int, f
     ct_details = usage.get("completion_tokens_details") or {}
     cached = int(pt_details.get("cached_tokens") or 0)
     reasoning = int(ct_details.get("reasoning_tokens") or 0)
-    raw_cost = usage.get("cost")
-    cost_usd = float(raw_cost) if isinstance(raw_cost, (int, float)) else 0.0
+    extracted = extract_usage_cost_usd(usage)
+    cost_usd = float(extracted) if extracted is not None else 0.0
     return prompt, cached, comp, reasoning, cost_usd
 
 

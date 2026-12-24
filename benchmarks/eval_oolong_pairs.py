@@ -47,6 +47,7 @@ from eval_oolong import (
     extract_labels_from_text,
     extract_records,
 )
+from hf_oolong import ensure_oolong_pairs_context
 
 from semantic_risc.backends import (
     Evaluator,
@@ -408,7 +409,9 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     results_path = out_dir / "results.jsonl"
 
-    # Load contexts + official gold tasks
+    # Load contexts + official gold tasks. Missing files are fetched on demand
+    # from Hugging Face into the local XDG cache; nothing is mirrored in git.
+    pairs_dir.mkdir(parents=True, exist_ok=True)
     windows: dict[int, tuple[str, list[dict[str, Any]]]] = {}
     for cl in ctx_lens:
         pfile = pairs_dir / f"oolong-pairs-{cl}.json"
@@ -419,7 +422,12 @@ def main(argv: list[str] | None = None) -> int:
                 pfile,
             )
         if not cfile.is_file():
-            raise SystemExit(f"Missing matched context file {cfile}; extract from oolong-synth validation trec_coarse first.")
+            ensure_oolong_pairs_context(pairs_dir, cl)
+        if not cfile.is_file():
+            raise SystemExit(
+                f"Missing matched context file {cfile}; fetch with: "
+                f"python benchmarks/hf_oolong.py --pairs --context-lens {cl}"
+            )
         windows[cl] = (cfile.read_text(encoding="utf-8"), json.loads(pfile.read_text(encoding="utf-8")))
 
     manifest = {

@@ -25,14 +25,11 @@ import ast
 import hashlib
 import json
 import math
-import os
 import re
 import subprocess
 import sys
 import threading
 import time
-import urllib.parse
-import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
@@ -43,7 +40,15 @@ from typing import Any
 SEMRISC_ROOT = Path(__file__).resolve().parents[1]
 if str(SEMRISC_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(SEMRISC_ROOT / "src"))
+if str(SEMRISC_ROOT / "benchmarks") not in sys.path:
+    sys.path.insert(0, str(SEMRISC_ROOT / "benchmarks"))
 
+from hf_oolong import (
+    DATASET_ID,
+    DEFAULT_OOLONG_CACHE_DIR,
+    ensure_known_oolong_input,
+    fetch_bucket_rows,
+)
 from run_receipts import canonical_digest, checked_completed, lock_run, runner_digest
 
 from semantic_risc.backends import (
@@ -55,16 +60,13 @@ from semantic_risc.models import ChoiceQuestion, SystemOneRequest
 from semantic_risc.ram import RamStore
 from semantic_risc.rlm import (
     DEFAULT_PAID_RLM_MODEL,
+    JEV_INPUT_USD_PER_MTOK,
     _extract_usage_metrics,
     _make_openrouter_chat_fn,
 )
 
-DATASET_ID = "oolongbench/oolong-synth"
 DATASET_SPLIT = "validation"
-HF_ROWS_URL = "https://datasets-server.huggingface.co/rows"
-HF_FILTER_URL = "https://datasets-server.huggingface.co/filter"
-DEFAULT_CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "semantic-risc" / "oolong_synth"
-JEV_INPUT_USD_PER_MTOK = 0.042
+DEFAULT_CACHE_DIR = DEFAULT_OOLONG_CACHE_DIR
 
 # Generic header-based schema extraction (ZERO hardcoded test-domain dictionaries!).
 # Validation-split defaults kept only as optional fallback if a synthetic prompt omits a header.
@@ -215,39 +217,20 @@ def fetch_oolong_subset(
     if cache_file.is_file() and cache_file.stat().st_size > 1000:
         return [json.loads(ln) for ln in cache_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
-    # Query HuggingFace /filter once per (dataset, context_len) bucket — only len(datasets)*len(context_lens)
-    # HTTP requests total (no scanning 1,300 rows, no 1M-token 422s, polite 429 backoff!).
+    # Query HuggingFace /filter with quoted SQL column names. Paginate at the
+    # datasets-server max page size, retry 429/503, and fall back to a /rows
+    # scan when the split index is partial.
     selected: list[dict[str, Any]] = []
     for cl in context_lens:
         for ds in datasets:
-            where = f"dataset='{ds}' AND context_len={cl}"
-            params = urllib.parse.urlencode(
-                {
-                    "dataset": DATASET_ID,
-                    "config": "default",
-                    "split": DATASET_SPLIT,
-                    "where": where,
-                    "offset": 0,
-                    "length": per_bucket,
-                }
+            selected.extend(
+                fetch_bucket_rows(
+                    split=DATASET_SPLIT,
+                    dataset=ds,
+                    context_len=cl,
+                    limit=per_bucket,
+                )
             )
-            payload = None
-            for attempt in range(5):
-                try:
-                    with urllib.request.urlopen(f"{HF_FILTER_URL}?{params}", timeout=60.0) as resp:
-                        payload = json.loads(resp.read().decode("utf-8"))
-                    break
-                except urllib.error.HTTPError as exc:
-                    if exc.code == 429 and attempt < 4:
-                        time.sleep(2.0 * (2**attempt))
-                        continue
-                    raise
-            assert payload is not None
-            for item in (payload.get("rows") or [])[:per_bucket]:
-                row = item["row"]
-                # Strip `context_window_text_with_labels` immediately so gold labels NEVER exist in cache!
-                clean = {k: v for k, v in row.items() if k != "context_window_text_with_labels"}
-                selected.append(clean)
             time.sleep(0.5)
 
     cache_file.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in selected) + "\n", encoding="utf-8")
@@ -810,7 +793,14 @@ def _main(argv: list[str] | None, stack: ExitStack) -> int:
             raise SystemExit(f"Invalid arm {a!r}; expected subset of {valid_arms}")
 
     if ns.input_jsonl:
-        in_path = Path(ns.input_jsonl).resolve()
+        in_path = Path(ns.input_jsonl).expanduser().resolve()
+        if not in_path.is_file():
+            ensure_known_oolong_input(in_path)
+        if not in_path.is_file():
+            raise SystemExit(
+                f"Missing OOLONG input JSONL {in_path}. "
+                "Fetch held-out test files with: python benchmarks/hf_oolong.py --repro"
+            )
         raw_bytes = in_path.read_bytes()
         input_sha256 = hashlib.sha256(raw_bytes).hexdigest()
         input_sha256_kind = "raw_jsonl_bytes"

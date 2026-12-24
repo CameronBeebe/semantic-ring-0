@@ -6,7 +6,7 @@ inspected without a network call.
 
 Run from the repo root:
 
-    python examples/demo_offline.py
+    uv run --frozen python examples/demo_offline.py
 """
 
 from __future__ import annotations

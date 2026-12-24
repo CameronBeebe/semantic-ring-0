@@ -181,6 +181,41 @@ if [[ "$DRY_RUN" != "1" ]]; then
   mkdir -p "$OUT_ROOT"
 fi
 
+ensure_oolong_inputs() {
+  local need_repro=0
+  local need_pairs=0
+  if want_bench "oolong200" || want_bench "oolong131k"; then
+    if [[ ! -f "$OOLONG_200_JSONL" || ! -f "$OOLONG_131K_JSONL" ]]; then
+      need_repro=1
+    fi
+  fi
+  if want_bench "oolong_pairs"; then
+    local cl
+    for cl in 8192 16384 32768 65536; do
+      if [[ ! -f "${PAIRS_DIR}/context-${cl}.txt" ]]; then
+        need_pairs=1
+        break
+      fi
+    done
+  fi
+  if [[ "$need_repro" == "0" && "$need_pairs" == "0" ]]; then
+    return 0
+  fi
+  local fetch_args=(python benchmarks/hf_oolong.py)
+  if [[ "$need_repro" == "1" ]]; then
+    fetch_args+=(--repro)
+  fi
+  if [[ "$need_pairs" == "1" ]]; then
+    fetch_args+=(--pairs --context-lens 8192,16384,32768,65536)
+  fi
+  echo "Fetching missing OOLONG inputs from Hugging Face into the local cache..."
+  if [[ "$DRY_RUN" == "1" ]]; then
+    run_cmd uv run --frozen "${fetch_args[@]}"
+    return 0
+  fi
+  uv run --frozen "${fetch_args[@]}"
+}
+
 want_bench() {
   local target="$1"
   [[ ",${ONLY}," == *",${target},"* ]]
@@ -240,6 +275,8 @@ run_step() {
 echo "Reproducing semantic-RISC | git=${GIT_SHORT} | model=${MODEL} | profile=${PROFILE} | parallel=${PARALLEL}"
 echo "Output root: ${OUT_ROOT}"
 echo "Benchmarks:  ${ONLY}"
+
+ensure_oolong_inputs
 
 if want_bench "oolong200"; then
   rflag="$(step_resume_flag oolong200_direct_jev)"

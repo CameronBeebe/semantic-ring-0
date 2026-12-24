@@ -44,6 +44,7 @@ from run_receipts import canonical_digest, checked_completed, lock_run, runner_d
 
 from semantic_risc.rlm import (
     DEFAULT_PAID_RLM_MODEL,
+    JEV_INPUT_USD_PER_MTOK,
     _extract_usage_metrics,
     _make_openrouter_chat_fn,
     run_rlm_agent,
@@ -52,7 +53,6 @@ from semantic_risc.rlm import (
 DATASET_ID = "ArtificialAnalysis/AA-LCR"
 DEFAULT_CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "semantic-risc" / "aa_lcr"
 DEFAULT_JUDGE_MODEL = "openai/gpt-4.1-mini"
-JEV_INPUT_USD_PER_MTOK = 0.042
 
 # Local equality-judge prompt, symmetric across arms; not the official v1.1 rubric.
 AA_LCR_JUDGE_PROMPT = """Assess whether the following CANDIDATE ANSWER is CORRECT or INCORRECT.
