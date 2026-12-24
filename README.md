@@ -2,7 +2,7 @@
 
 **semantic-RISC: a Ring-0-protected System-One semantic coprocessor for repositories, CI pipelines, and RLM/LLM agents.**
 
-This repository is **`semantic-ring-0`**. The Python package is `semantic-risc` (import `semantic_risc`). The CLI is `semrisc`. The locked-down RLM worker is `semrisc-RLM`. License: [LICENSE](LICENSE) (`AGPL-3.0-only`, copyright `The SciPhi Initiative, LLC`).
+This repository is **`semantic-ring-0`**. The Python package is `semantic-risc` (import `semantic_risc`). The CLI is `semrisc`. The locked-down RLM-style worker is `semrisc-RLM`. License: [LICENSE](LICENSE) (`AGPL-3.0-only`, copyright `The SciPhi Initiative, LLC`).
 
 ## Repository layout
 
@@ -24,7 +24,7 @@ Three surfaces stay distinct:
 
 - **Reusable core library:** `isa.py`, `ring0.py`, `ram.py` (plus `models.py`, `backends.py`, `workspace.py`) — the Ring-0 Semantic MMU and System-One opcodes.
 - **Standalone CLI / CI gate:** `cli.py` and `ci_gate.py` — `semrisc glob|rank|slice|assert|gate` with zero required outer-LLM calls.
-- **`semrisc-RLM`:** `src/semantic_risc/rlm.py` (`run_rlm_agent`, also `semrisc agent`) — a Ring-0-limited RLM harness. The outer model has no unbounded file reads, shell, or disk writes; it may issue only Tier-0/Tier-1 syscalls (`list_handles`, `find_literal`, `read_range` ≤80 lines, `propose_patch`, `sem_glob`, `sem_rank`, `sem_slice`, `sem_grep`, `sem_assert`).
+- **`semrisc-RLM`:** `src/semantic_risc/rlm.py` (`run_rlm_agent`, also `semrisc agent`) — a Ring-0-limited RLM-style harness (depth-1 externalized-context tool loop; no Python REPL or recursive outer-LLM sub-calls). The `semrisc-RLM` name is kept in that spirit; future updates may move further toward full recursion. The outer model has no unbounded file reads, shell, or disk writes; it may issue only Tier-0/Tier-1 syscalls (`list_handles`, `find_literal`, `read_range` ≤80 lines, `propose_patch`, `sem_glob`, `sem_rank`, `sem_slice`, `sem_grep`, `sem_assert`).
 
 ### Orchestrator → locked-down `semrisc-RLM` worker
 
@@ -340,7 +340,7 @@ src/semantic_risc/
   backends.py                        JevHttpBackend (jev-1.16.0, retry/backoff) + MockSystemOneBackend + Evaluator
   isa.py                             7 ISA opcodes, structural/slice excerpts, chunked sem_slice, CodeMode
   workspace.py                       One-import `open_repo(...)` / `RepoCoprocessor` API
-  rlm.py                             `semrisc-RLM`: Ring-0-limited RLM harness (`run_rlm_agent`)
+  rlm.py                             `semrisc-RLM`: Ring-0-limited RLM-style harness (`run_rlm_agent`)
   cli.py                             Installable `semrisc` CLI (gate, glob, rank, slice, assert, agent)
   ci_gate.py                         Zero-LLM semantic PR diff gate
 examples/
@@ -435,7 +435,7 @@ Other TypeSafe ecosystem references already listed in this README remain relevan
 | General RLM (recursive language model) | Zhang, Kraska, and Khattab, [Recursive Language Models](https://arxiv.org/abs/2512.24601) (2025): outer model plus recursive sub-calls / REPL-style long-context work. |
 | Typed / verified RLM combinators | Roy et al., [*The Y-Combinator for LLMs*](https://arxiv.org/abs/2603.20105) (`λ-RLM`, Mar 2026): replace open-ended REPL code with typed combinators over bounded leaf calls. |
 | Native RLM co-training | Prime Intellect [`INTELLECT-4`](https://www.primeintellect.ai/blog/intellect-4) ([arXiv:2612.35428](https://arxiv.org/abs/2612.35428), [weights](https://huggingface.co/PrimeIntellect/INTELLECT-4)): 284B-MoE (13B active) trained as an RLM that writes Python in a persistent kernel and can delegate to sub-agents. |
-| **`semrisc-RLM`** (`rlm.py` / `run_rlm_agent`) | A **depth-1**, Ring-0-jailed tool loop around one outer model. It is not a general RLM: there is no Python REPL and no recursive outer-LLM sub-call. The worker may issue only Tier-0/Tier-1 syscalls and returns handles, `L<start>-L<end>` citations, verified `propose_patch` diffs, and receipts. |
+| **`semrisc-RLM`** (`rlm.py` / `run_rlm_agent`) | A **depth-1**, Ring-0-jailed tool loop around one outer model. It is not a general RLM: there is no Python REPL and no recursive outer-LLM sub-call. The worker may issue only Tier-0/Tier-1 syscalls and returns handles, `L<start>-L<end>` citations, verified `propose_patch` diffs, and receipts. The `semrisc-RLM` name is used in that RLM spirit; future updates may move further in that direction. |
 
 `open_repo` remains the one-import coprocessor an external RLM or coding agent can call. That is distinct from the locked-down `semrisc-RLM` worker.
 
