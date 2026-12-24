@@ -2,8 +2,9 @@
 
 Dataset rows stay in the local XDG cache. Nothing is mirrored into git.
 Hugging Face `/filter` requires double-quoted SQL column names. The `test`
-split is larger than the datasets-server 5GB index window, so `/filter` can
-return `partial: true`; callers then fall back to a deterministic `/rows` scan.
+split exceeds the datasets-server scan window, so pinned cohort reconstruction
+reads the revision's parquet shards instead of `/rows` or partial `/filter`.
+Validation-split helpers still use quoted `/filter`.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -23,8 +26,16 @@ DATASET_ID = "oolongbench/oolong-synth"
 DATASET_REVISION = "74122f4905184bbc0f4770d4808cc8a747d7d4d5"
 HF_ROWS_URL = "https://datasets-server.huggingface.co/rows"
 HF_FILTER_URL = "https://datasets-server.huggingface.co/filter"
+HF_TREE_URL = (
+    f"https://huggingface.co/api/datasets/{DATASET_ID}/tree/{DATASET_REVISION}/data"
+)
+HF_RESOLVE_BASE = (
+    f"https://huggingface.co/datasets/{DATASET_ID}/resolve/{DATASET_REVISION}/data"
+)
 HF_PAGE_SIZE = 100
 HF_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+PINNED_TEST_SHARD_COUNT = 41
+HF_PARQUET_EXTRA = "hf-parquet"
 
 # Hugging Face feature order after stripping gold `context_window_text_with_labels`.
 AUDITED_FIELD_ORDER = (
@@ -90,6 +101,7 @@ N200_IDS = (
 N200_SHA256 = "05440eb68254731eefb5d83128b7b0d34c678ee7916f6d4bfaf75456e40ab365"
 
 HttpGet = Callable[[str], dict[str, Any]]
+RowFetcher = Callable[[tuple[int, ...]], list[dict[str, Any]]]
 
 
 def hf_filter_where(*, dataset: str, context_len: int) -> str:
@@ -116,15 +128,20 @@ def _strip_gold_labels(row: dict[str, Any]) -> dict[str, Any]:
 
 def hf_get_json(url: str, *, timeout_s: float = 60.0, max_attempts: int = 6) -> dict[str, Any]:
     """GET JSON from Hugging Face with retries on rate-limit and transient errors."""
+    payload = hf_get_json_value(url, timeout_s=timeout_s, max_attempts=max_attempts)
+    if not isinstance(payload, dict):
+        raise TypeError(f"Unexpected Hugging Face payload from {url}")
+    return payload
+
+
+def hf_get_json_value(url: str, *, timeout_s: float = 60.0, max_attempts: int = 6) -> Any:
+    """GET JSON of any shape from Hugging Face with retries."""
     last_exc: Exception | None = None
     for attempt in range(max(1, max_attempts)):
         req = urllib.request.Request(url, headers={"User-Agent": "semantic-ring-0-oolong-fetch"})
         try:
             with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
-            if not isinstance(payload, dict):
-                raise TypeError(f"Unexpected Hugging Face payload from {url}")
-            return payload
+                return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             last_exc = exc
             if exc.code in HF_RETRY_STATUSES and attempt < max_attempts - 1:
@@ -316,20 +333,205 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
-def _id_windows(ids: tuple[int, ...]) -> list[tuple[int, int]]:
-    if not ids:
-        return []
-    windows: list[tuple[int, int]] = []
-    start = prev = int(ids[0])
-    for value in ids[1:]:
-        current = int(value)
-        if current == prev + 1:
-            prev = current
-            continue
-        windows.append((start, prev))
-        start = prev = current
-    windows.append((start, prev))
-    return windows
+def _require_pyarrow():
+    try:
+        import pyarrow.parquet as pq
+    except ImportError as exc:
+        raise RuntimeError(
+            "OOLONG test-split cohort reconstruction reads pinned Hugging Face parquet shards. "
+            f"Run: uv run --frozen --extra {HF_PARQUET_EXTRA} python benchmarks/hf_oolong.py --repro"
+        ) from exc
+    return pq
+
+
+def _pythonize(value: Any) -> Any:
+    if value is None:
+        return None
+    if hasattr(value, "as_py"):
+        value = value.as_py()
+    if isinstance(value, (bytes, bytearray)):
+        return value.decode("utf-8")
+    if hasattr(value, "item") and not isinstance(value, (str, bytes, bytearray)):
+        try:
+            return value.item()
+        except (ValueError, AttributeError):
+            return value
+    return value
+
+
+def pinned_test_parquet_shards() -> list[str]:
+    return [f"test-{i:05d}-of-{PINNED_TEST_SHARD_COUNT:05d}.parquet" for i in range(PINNED_TEST_SHARD_COUNT)]
+
+
+def list_test_parquet_shards(*, http_get_value: Callable[[str], Any] = hf_get_json_value) -> list[str]:
+    """List pinned `data/test-*.parquet` shards, falling back to the known 41-file roster."""
+    try:
+        payload = http_get_value(HF_TREE_URL)
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, TypeError, ValueError, json.JSONDecodeError):
+        return pinned_test_parquet_shards()
+    names: list[str] = []
+    if isinstance(payload, list):
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path") or "")
+            name = Path(path).name
+            if name.startswith("test-") and name.endswith(".parquet"):
+                names.append(name)
+    names.sort()
+    return names or pinned_test_parquet_shards()
+
+
+class _HttpRangeReader:
+    """Seekable HTTP reader so pyarrow can pull parquet footers and selected columns."""
+
+    def __init__(self, url: str, *, timeout_s: float = 120.0):
+        self.url = url
+        self.timeout_s = timeout_s
+        self._pos = 0
+        self.closed = False
+        self._size = self._probe_size()
+
+    def _open(self, headers: dict[str, str]):
+        req = urllib.request.Request(
+            self.url,
+            headers={"User-Agent": "semantic-ring-0-oolong-fetch", **headers},
+        )
+        return urllib.request.urlopen(req, timeout=self.timeout_s)
+
+    def _probe_size(self) -> int:
+        with self._open({"Range": "bytes=0-0"}) as resp:
+            content_range = resp.headers.get("Content-Range") or ""
+            if "/" in content_range:
+                total = content_range.rsplit("/", 1)[-1]
+                if total.isdigit():
+                    resp.read()
+                    return int(total)
+            length = resp.headers.get("Content-Length")
+            body = resp.read()
+            if length and str(length).isdigit() and int(length) > 1:
+                return int(length)
+            if body and resp.status == 200:
+                # Server ignored Range and returned the whole object.
+                self._full_body = body + resp.read()
+                return len(self._full_body)
+        raise RuntimeError(f"Could not determine size of {self.url}")
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if whence == 0:
+            pos = int(offset)
+        elif whence == 1:
+            pos = self._pos + int(offset)
+        elif whence == 2:
+            pos = self._size + int(offset)
+        else:
+            raise ValueError(f"invalid whence {whence}")
+        if pos < 0:
+            raise ValueError("negative seek")
+        self._pos = pos
+        return self._pos
+
+    def read(self, size: int = -1) -> bytes:
+        if self._pos >= self._size:
+            return b""
+        if size is None or size < 0:
+            end = self._size - 1
+        else:
+            end = min(self._size - 1, self._pos + int(size) - 1)
+        if hasattr(self, "_full_body"):
+            data = self._full_body[self._pos : end + 1]
+            self._pos += len(data)
+            return data
+        with self._open({"Range": f"bytes={self._pos}-{end}"}) as resp:
+            data = resp.read()
+        self._pos += len(data)
+        return data
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _download_url(url: str, dest: Path, *, timeout_s: float = 180.0, max_attempts: int = 6) -> None:
+    last_exc: Exception | None = None
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    for attempt in range(max(1, max_attempts)):
+        req = urllib.request.Request(url, headers={"User-Agent": "semantic-ring-0-oolong-fetch"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp, tmp.open("wb") as out:
+                shutil.copyfileobj(resp, out)
+            tmp.replace(dest)
+            return
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code in HF_RETRY_STATUSES and attempt < max_attempts - 1:
+                time.sleep(min(16.0, 1.0 * (2**attempt)))
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt < max_attempts - 1:
+                time.sleep(min(16.0, 1.0 * (2**attempt)))
+                continue
+            raise
+        finally:
+            if tmp.exists() and not dest.exists():
+                tmp.unlink(missing_ok=True)
+    raise RuntimeError(f"Hugging Face download failed: {last_exc}")
+
+
+def _canonical_parquet_row(raw: dict[str, Any]) -> dict[str, Any]:
+    cleaned = {key: _pythonize(raw.get(key)) for key in raw}
+    return _canonical_row(_strip_gold_labels(cleaned))
+
+
+def extract_rows_from_parquet_source(source: Any, wanted: set[int]) -> dict[int, dict[str, Any]]:
+    """Read only audited columns and return matching pinned IDs from one parquet source."""
+    pq = _require_pyarrow()
+    parquet = pq.ParquetFile(source)
+    available = set(parquet.schema_arrow.names)
+    id_table = parquet.read(columns=["id"])
+    present = {int(_pythonize(v)) for v in id_table.column("id").to_pylist() if _pythonize(v) in wanted}
+    if not present:
+        return {}
+    columns = [name for name in AUDITED_FIELD_ORDER if name in available]
+    missing_cols = [name for name in AUDITED_FIELD_ORDER if name not in available]
+    if missing_cols:
+        raise RuntimeError(f"OOLONG parquet shard is missing fields: {', '.join(missing_cols)}")
+    table = parquet.read(columns=columns)
+    found: dict[int, dict[str, Any]] = {}
+    for raw in table.to_pylist():
+        row_id = int(_pythonize(raw.get("id")) or 0)
+        if row_id in present:
+            found[row_id] = _canonical_parquet_row(raw)
+    return found
+
+
+def _read_shard_matches(shard_name: str, wanted: set[int], tmp_dir: Path) -> dict[int, dict[str, Any]]:
+    url = f"{HF_RESOLVE_BASE}/{shard_name}"
+    try:
+        reader = _HttpRangeReader(url)
+        try:
+            return extract_rows_from_parquet_source(reader, wanted)
+        finally:
+            reader.close()
+    except Exception:
+        dest = tmp_dir / shard_name
+        try:
+            _download_url(url, dest)
+            return extract_rows_from_parquet_source(str(dest), wanted)
+        finally:
+            dest.unlink(missing_ok=True)
+            dest.with_suffix(dest.suffix + ".tmp").unlink(missing_ok=True)
 
 
 def fetch_rows_by_ids(
@@ -337,77 +539,73 @@ def fetch_rows_by_ids(
     *,
     split: str = "test",
     http_get: HttpGet = hf_get_json,
+    shard_names: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch pinned cohort rows by ID, falling back to a `/rows` scan when `/filter` is incomplete."""
-    wanted = tuple(int(i) for i in ids)
+    """Fetch pinned test-split cohort rows from Hugging Face parquet shards."""
+    del http_get  # Test-split reconstruction does not use datasets-server /rows or /filter.
+    if split != "test":
+        raise RuntimeError(f"Pinned cohort parquet fetch only supports the test split, not {split!r}.")
+    wanted_order = tuple(int(i) for i in ids)
+    missing = set(wanted_order)
     found: dict[int, dict[str, Any]] = {}
-    for start_id, end_id in _id_windows(wanted):
-        where = hf_id_range_where(start_id=start_id, end_id=end_id)
-        try:
-            payload = http_get(_filter_url(split=split, where=where, offset=0, length=max(1, end_id - start_id + 1)))
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, TypeError, ValueError):
-            continue
-        page = payload.get("rows") or []
-        window_rows: dict[int, dict[str, Any]] = {}
-        for item in page:
-            row = item.get("row") if isinstance(item, dict) else None
-            if isinstance(row, dict) and row.get("id") is not None:
-                window_rows[int(row["id"])] = _canonical_row(row)
-        expected = tuple(range(start_id, end_id + 1))
-        if tuple(sorted(window_rows)) == expected:
-            found.update(window_rows)
-    missing = [row_id for row_id in wanted if row_id not in found]
+    shards = list(shard_names) if shard_names is not None else list_test_parquet_shards()
+    with tempfile.TemporaryDirectory(prefix="oolong_parquet_") as tmp:
+        tmp_dir = Path(tmp)
+        for shard_name in shards:
+            if not missing:
+                break
+            matches = _read_shard_matches(shard_name, missing, tmp_dir)
+            found.update(matches)
+            missing.difference_update(matches)
     if missing:
-        missing_set = set(missing)
-        for row in iter_hf_split_rows(split=split, http_get=http_get):
-            row_id = int(row.get("id") or 0)
-            if row_id in missing_set:
-                found[row_id] = _canonical_row(row)
-                missing_set.remove(row_id)
-                if not missing_set:
-                    break
-        if missing_set:
-            raise RuntimeError(
-                "OOLONG test split did not yield pinned cohort IDs: "
-                + ", ".join(str(i) for i in sorted(missing_set)[:12])
-            )
-    return [found[row_id] for row_id in wanted]
+        raise RuntimeError(
+            "OOLONG test parquet shards did not yield pinned cohort IDs: "
+            + ", ".join(str(i) for i in sorted(missing)[:12])
+        )
+    return [found[row_id] for row_id in wanted_order]
 
 
-def _ensure_cohort_jsonl(
-    path: Path,
-    *,
+def _rows_for_ids(
     expected_ids: tuple[int, ...],
-    expected_sha256: str,
-    http_get: HttpGet,
-) -> Path:
-    if cohort_cache_matches(path, expected_ids=expected_ids, expected_sha256=expected_sha256):
-        return path
-    rows = fetch_rows_by_ids(expected_ids, split="test", http_get=http_get)
-    _write_jsonl(path, rows)
-    verify_cohort_file(path, expected_ids=expected_ids, expected_sha256=expected_sha256)
-    return path
+    found: dict[int, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    missing = [row_id for row_id in expected_ids if row_id not in found]
+    if missing:
+        raise RuntimeError(
+            "OOLONG test parquet shards did not yield pinned cohort IDs: "
+            + ", ".join(str(i) for i in missing[:12])
+        )
+    return [found[row_id] for row_id in expected_ids]
 
 
 def ensure_oolong_repro_jsonl(
     cache_dir: Path | None = None,
     *,
     http_get: HttpGet = hf_get_json,
+    row_fetcher: RowFetcher | None = None,
     n200_ids: tuple[int, ...] = N200_IDS,
     n200_sha256: str = N200_SHA256,
     n40_ids: tuple[int, ...] = N40_IDS,
     n40_sha256: str = N40_SHA256,
 ) -> tuple[Path, Path]:
     """Ensure the pinned n=200 / n=40 test JSONL files exist and match roster+hash."""
+    del http_get
     cache_dir = Path(cache_dir) if cache_dir is not None else DEFAULT_OOLONG_CACHE_DIR
     n200_path = cache_dir / N200_JSONL_NAME
     n40_path = cache_dir / N40_JSONL_NAME
-    _ensure_cohort_jsonl(
-        n200_path, expected_ids=n200_ids, expected_sha256=n200_sha256, http_get=http_get
-    )
-    _ensure_cohort_jsonl(
-        n40_path, expected_ids=n40_ids, expected_sha256=n40_sha256, http_get=http_get
-    )
+    need_n200 = not cohort_cache_matches(n200_path, expected_ids=n200_ids, expected_sha256=n200_sha256)
+    need_n40 = not cohort_cache_matches(n40_path, expected_ids=n40_ids, expected_sha256=n40_sha256)
+    if need_n200 or need_n40:
+        wanted = tuple(dict.fromkeys([*(n200_ids if need_n200 else ()), *(n40_ids if need_n40 else ())]))
+        fetcher = row_fetcher or (lambda ids: fetch_rows_by_ids(ids, split="test"))
+        fetched = fetcher(wanted)
+        found = {int(row["id"]): _canonical_row(row) for row in fetched}
+        if need_n200:
+            _write_jsonl(n200_path, _rows_for_ids(n200_ids, found))
+            verify_cohort_file(n200_path, expected_ids=n200_ids, expected_sha256=n200_sha256)
+        if need_n40:
+            _write_jsonl(n40_path, _rows_for_ids(n40_ids, found))
+            verify_cohort_file(n40_path, expected_ids=n40_ids, expected_sha256=n40_sha256)
     return n200_path, n40_path
 
 
@@ -428,7 +626,12 @@ def verify_known_oolong_input(
     return path
 
 
-def ensure_known_oolong_input(path: Path, *, http_get: HttpGet = hf_get_json) -> Path:
+def ensure_known_oolong_input(
+    path: Path,
+    *,
+    http_get: HttpGet = hf_get_json,
+    row_fetcher: RowFetcher | None = None,
+) -> Path:
     """Fetch or replace a canonical repro JSONL when it is missing or fails identity checks."""
     path = Path(path)
     if path.name not in {N200_JSONL_NAME, N40_JSONL_NAME}:
@@ -439,7 +642,7 @@ def ensure_known_oolong_input(path: Path, *, http_get: HttpGet = hf_get_json) ->
         expected_ids, expected_sha256 = N40_IDS, N40_SHA256
     if cohort_cache_matches(path, expected_ids=expected_ids, expected_sha256=expected_sha256):
         return path
-    ensure_oolong_repro_jsonl(path.parent, http_get=http_get)
+    ensure_oolong_repro_jsonl(path.parent, http_get=http_get, row_fetcher=row_fetcher)
     verify_known_oolong_input(path)
     return path
 
@@ -499,7 +702,9 @@ def main(argv: list[str] | None = None) -> int:
     if ns.repro:
         n200, n40 = ensure_oolong_repro_jsonl(Path(ns.oolong_cache_dir))
         print(f"OOLONG n=200: {n200}")
+        print(f"OOLONG n=200 SHA-256: {jsonl_sha256(n200)}")
         print(f"OOLONG n=40:  {n40}")
+        print(f"OOLONG n=40 SHA-256:  {jsonl_sha256(n40)}")
     if ns.pairs:
         lens = [int(x.strip()) for x in ns.context_lens.split(",") if x.strip()]
         paths = ensure_oolong_pairs_contexts(Path(ns.pairs_dir), lens)

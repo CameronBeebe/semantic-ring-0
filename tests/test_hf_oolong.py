@@ -176,21 +176,8 @@ def test_ensure_repro_jsonl_writes_pinned_cache(tmp_path: Path) -> None:
         903: _cohort_row(903, dataset="formality", context_len=131072),
     }
 
-    def fake_get(url: str) -> dict:
-        parsed = urllib.parse.urlparse(url)
-        qs = urllib.parse.parse_qs(parsed.query)
-        if "/filter?" in url:
-            where = qs["where"][0]
-            assert where.startswith('"id">=')
-            start = int(where.split(">=")[1].split(" ")[0])
-            end = int(where.split("<=")[1])
-            page = [rows[i] for i in range(start, end + 1) if i in rows]
-            return {"rows": [{"row": r} for r in page], "num_rows_total": len(page), "partial": False}
-        offset = int(qs["offset"][0])
-        length = int(qs["length"][0])
-        ordered = [rows[i] for i in sorted(rows)]
-        page = ordered[offset : offset + length]
-        return {"rows": [{"row": r} for r in page], "num_rows_total": len(ordered)}
+    def fake_fetch(ids: tuple[int, ...]) -> list[dict]:
+        return [{k: rows[i][k] for k in hf.AUDITED_FIELD_ORDER} for i in ids]
 
     n200_path = tmp_path / hf.N200_JSONL_NAME
     n40_path = tmp_path / hf.N40_JSONL_NAME
@@ -204,7 +191,7 @@ def test_ensure_repro_jsonl_writes_pinned_cache(tmp_path: Path) -> None:
     )
     n200, n40 = hf.ensure_oolong_repro_jsonl(
         tmp_path,
-        http_get=fake_get,
+        row_fetcher=fake_fetch,
         n200_ids=n200_ids,
         n200_sha256=n200_sha,
         n40_ids=n40_ids,
@@ -221,7 +208,7 @@ def test_ensure_repro_jsonl_writes_pinned_cache(tmp_path: Path) -> None:
     # Second call must reuse a matching cache and not require HTTP.
     n200_b, n40_b = hf.ensure_oolong_repro_jsonl(
         tmp_path,
-        http_get=lambda url: (_ for _ in ()).throw(AssertionError(url)),
+        row_fetcher=lambda ids: (_ for _ in ()).throw(AssertionError(ids)),
         n200_ids=n200_ids,
         n200_sha256=n200_sha,
         n40_ids=n40_ids,
@@ -233,7 +220,7 @@ def test_ensure_repro_jsonl_writes_pinned_cache(tmp_path: Path) -> None:
     _write_fixture_jsonl(n40_path, bogus)
     hf.ensure_oolong_repro_jsonl(
         tmp_path,
-        http_get=fake_get,
+        row_fetcher=fake_fetch,
         n200_ids=n200_ids,
         n200_sha256=n200_sha,
         n40_ids=n40_ids,
@@ -262,6 +249,48 @@ def test_pairs_context_fetch_uses_quoted_filter(tmp_path: Path) -> None:
     path = hf.ensure_oolong_pairs_context(tmp_path, 8192, http_get=fake_get)
     assert path.read_text(encoding="utf-8") == "WINDOW"
     assert seen
+
+
+def test_parquet_extract_preserves_audited_fields(tmp_path: Path) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    row = _cohort_row(101, dataset="agnews", context_len=8192)
+    table = pa.Table.from_pylist([row, _cohort_row(102, dataset="agnews", context_len=8192)])
+    shard = tmp_path / "test-00000-of-00041.parquet"
+    pq.write_table(table, shard)
+    found = hf.extract_rows_from_parquet_source(str(shard), {101})
+    assert set(found) == {101}
+    assert list(found[101]) == list(hf.AUDITED_FIELD_ORDER)
+    assert "context_window_text_with_labels" not in found[101]
+    assert found[101]["id"] == 101
+    assert isinstance(found[101]["id"], int)
+
+
+def test_fetch_rows_by_ids_reads_parquet_not_datasets_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    wanted = (101, 202)
+    rows = {
+        101: {k: _cohort_row(101, dataset="agnews", context_len=8192)[k] for k in hf.AUDITED_FIELD_ORDER},
+        202: {k: _cohort_row(202, dataset="yahoo", context_len=16384)[k] for k in hf.AUDITED_FIELD_ORDER},
+    }
+
+    def boom_get(url: str) -> dict:
+        raise AssertionError(f"datasets-server must not be used for test cohorts: {url}")
+
+    monkeypatch.setattr(hf, "hf_get_json", boom_get)
+    monkeypatch.setattr(hf, "list_test_parquet_shards", lambda **_k: ["shard-a.parquet", "shard-b.parquet"])
+    seen: list[str] = []
+
+    def fake_read(shard_name: str, missing: set[int], tmp_dir: Path) -> dict:
+        seen.append(shard_name)
+        if shard_name == "shard-a.parquet":
+            return {101: rows[101]}
+        return {202: rows[202]}
+
+    monkeypatch.setattr(hf, "_read_shard_matches", fake_read)
+    got = hf.fetch_rows_by_ids(wanted, split="test")
+    assert [r["id"] for r in got] == [101, 202]
+    assert seen == ["shard-a.parquet", "shard-b.parquet"]
 
 
 def test_offline_smoke_does_not_call_network(monkeypatch: pytest.MonkeyPatch) -> None:

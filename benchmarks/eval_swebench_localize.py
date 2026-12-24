@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from semantic_risc.models import JEV_MODEL
+from semantic_risc.pricing import OpenRouterCallTracker, record_benchmark_pricing
 from semantic_risc.rlm import (
     DEFAULT_PAID_RLM_MODEL,
     JEV_INPUT_USD_PER_MTOK,
@@ -885,6 +886,8 @@ def main(argv: list[str] | None = None) -> int:
         "mmu_tools_sha256": sha256_text(json.dumps(MMU_TOOLS, sort_keys=True)),
         "workers": max(1, ns.workers),
         "max_cost_usd": ns.max_cost,
+        "jev_pricing_usd_per_mtok": JEV_INPUT_USD_PER_MTOK,
+        "jev_pricing_source": "https://typesafe.ai/pricing",
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -934,8 +937,10 @@ def main(argv: list[str] | None = None) -> int:
         return summary_obj
 
     spent_state = {"usd": sum(float(r.get("total_cost_usd_est") or 0.0) for r in existing_rows)}
-    chat_fn = _make_openrouter_chat_fn(
-        timeout_s=180.0, top_p=0.95, max_tokens=ns.max_tokens, max_retries=3
+    chat_fn = OpenRouterCallTracker(
+        _make_openrouter_chat_fn(
+            timeout_s=180.0, top_p=0.95, max_tokens=ns.max_tokens, max_retries=3
+        )
     )
     workers = max(1, ns.workers)
     worktrees_root = Path(tempfile.mkdtemp(prefix="semrisc_swebench_wt_")).resolve()
@@ -1105,7 +1110,23 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         shutil.rmtree(worktrees_root, ignore_errors=True)
 
-    summary = _write_summary_atomic(existing_rows)
+    summary = summarize_results(existing_rows)
+    billed = round(sum(float(r.get("outer_cost_usd") or 0.0) for r in existing_rows), 8)
+    record_benchmark_pricing(
+        out_dir,
+        summary,
+        model=ns.model,
+        backend=ns.backend,
+        billed_cost_usd=billed,
+        tracker=chat_fn,
+        jev_usd_per_mtok=JEV_INPUT_USD_PER_MTOK,
+        prompt_tokens=sum(int(r.get("outer_prompt_tokens") or 0) for r in existing_rows),
+        completion_tokens=sum(int(r.get("outer_completion_tokens") or 0) for r in existing_rows),
+        cached_tokens=sum(int(r.get("outer_cached_tokens") or 0) for r in existing_rows),
+    )
+    tmp_summary = out_dir / ".summary.json.tmp"
+    tmp_summary.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    os.replace(tmp_summary, out_dir / "summary.json")
     print("\n=== SUMMARY ===")
     print(json.dumps(summary, indent=2))
     print(f"Artifacts saved to: {out_dir}")

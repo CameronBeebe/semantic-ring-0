@@ -56,6 +56,7 @@ from semantic_risc.backends import (
 )
 from semantic_risc.models import ChoiceQuestion, SystemOneRequest
 from semantic_risc.ram import RamStore
+from semantic_risc.pricing import OpenRouterCallTracker, record_benchmark_pricing
 from semantic_risc.rlm import (
     DEFAULT_PAID_RLM_MODEL,
     _extract_usage_metrics,
@@ -444,7 +445,9 @@ def main(argv: list[str] | None = None) -> int:
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-    chat_fn = _make_openrouter_chat_fn(timeout_s=180.0, top_p=0.95, max_tokens=ns.max_tokens, max_retries=3)
+    chat_fn = OpenRouterCallTracker(
+        _make_openrouter_chat_fn(timeout_s=180.0, top_p=0.95, max_tokens=ns.max_tokens, max_retries=3)
+    )
     lock = threading.Lock()
     all_results: list[dict[str, Any]] = []
     window_classify_stats: dict[str, dict[str, Any]] = {}
@@ -577,6 +580,19 @@ def main(argv: list[str] | None = None) -> int:
                     "mean_amortized_wall_ms": round(sum(r["amortized_wall_ms"] for r in sub) / len(sub), 1),
                     "total_cost_usd_est": round(sum(r["amortized_total_cost_usd"] for r in sub), 6),
                 }
+    billed = sum(float(r.get("query_outer_cost_usd") or 0.0) for r in all_results)
+    billed += sum(float(st.get("outer_cost_usd") or 0.0) for st in window_classify_stats.values())
+    record_benchmark_pricing(
+        out_dir,
+        summary,
+        model=ns.model,
+        backend=ns.backend,
+        billed_cost_usd=round(billed, 8),
+        tracker=chat_fn,
+        jev_usd_per_mtok=JEV_INPUT_USD_PER_MTOK,
+        prompt_tokens=sum(int(st.get("outer_prompt_tokens") or 0) for st in window_classify_stats.values()),
+        completion_tokens=sum(int(st.get("outer_completion_tokens") or 0) for st in window_classify_stats.values()),
+    )
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print("\n=== OOLONG-PAIRS SUMMARY ===")
     print(json.dumps(summary, indent=2))

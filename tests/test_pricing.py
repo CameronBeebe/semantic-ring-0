@@ -6,10 +6,12 @@ import pytest
 
 from semantic_risc.pricing import (
     billed_cost_to_regular,
+    build_run_pricing_record,
     clear_pricing_cache,
     estimate_openrouter_cost_usd,
     extract_usage_cost_usd,
     fetch_openrouter_pricing,
+    match_openrouter_endpoints,
     parse_openrouter_endpoints_payload,
     regular_rate,
 )
@@ -134,4 +136,39 @@ def test_fetch_pricing_caches_and_degrades_offline(monkeypatch: pytest.MonkeyPat
         )
         is None
     )
+    clear_pricing_cache()
+
+
+def test_match_endpoints_does_not_silently_pick_contributor_or_zdr() -> None:
+    parsed = parse_openrouter_endpoints_payload(ENDPOINTS_PAYLOAD)
+    assert parsed is not None
+    matched, kind = match_openrouter_endpoints(parsed["endpoints"], resolved_provider="Mistral")
+    assert kind == "ambiguous_provider"
+    assert {ep["tag"] for ep in matched} == {"mistral/contributor", "mistral/zdr"}
+    tagged, tag_kind = match_openrouter_endpoints(
+        parsed["endpoints"], resolved_endpoint_tag="mistral/zdr"
+    )
+    assert tag_kind == "tag"
+    assert tagged[0]["tag"] == "mistral/zdr"
+
+
+def test_build_run_pricing_record_uses_shared_discount_when_endpoints_disagree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_pricing_cache()
+    monkeypatch.setattr(
+        "semantic_risc.pricing._http_get_json",
+        lambda url, timeout_s=10.0: ENDPOINTS_PAYLOAD if str(url).endswith("/endpoints") else None,
+    )
+    record = build_run_pricing_record(
+        model="mistralai/mistral-5-nano",
+        billed_cost_usd=0.21,
+        backend="jev",
+        resolved_provider="Mistral",
+    )
+    assert record["pricing_source"] == "openrouter_endpoints"
+    assert record["discount"] == pytest.approx(0.5)
+    assert record["regular_list_cost_usd"] == pytest.approx(0.42)
+    assert record["resolved_endpoint"] is None
+    assert len(record["returned_endpoints"]) == 2
     clear_pricing_cache()

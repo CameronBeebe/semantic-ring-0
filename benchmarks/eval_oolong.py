@@ -61,6 +61,7 @@ from semantic_risc.backends import (
 )
 from semantic_risc.models import ChoiceQuestion, SystemOneRequest
 from semantic_risc.ram import RamStore
+from semantic_risc.pricing import OpenRouterCallTracker, record_benchmark_pricing
 from semantic_risc.rlm import (
     DEFAULT_PAID_RLM_MODEL,
     JEV_INPUT_USD_PER_MTOK,
@@ -802,7 +803,7 @@ def _main(argv: list[str] | None, stack: ExitStack) -> int:
         if not in_path.is_file():
             raise SystemExit(
                 f"Missing OOLONG input JSONL {in_path}. "
-                "Fetch held-out test files with: python benchmarks/hf_oolong.py --repro"
+                "Fetch held-out test files with: uv run --frozen --extra hf-parquet python benchmarks/hf_oolong.py --repro"
             )
         try:
             verify_known_oolong_input(in_path)
@@ -870,7 +871,9 @@ def _main(argv: list[str] | None, stack: ExitStack) -> int:
 
     llm_batch_cache: dict[str, list[str]] = {}
     llm_cache_lock = threading.Lock()
-    chat_fn = _make_openrouter_chat_fn(timeout_s=180.0, top_p=0.95, max_tokens=ns.max_tokens, max_retries=3)
+    chat_fn = OpenRouterCallTracker(
+        _make_openrouter_chat_fn(timeout_s=180.0, top_p=0.95, max_tokens=ns.max_tokens, max_retries=3)
+    )
     lock = threading.Lock()
 
     usage_ledger_path = out_dir / "usage_ledger.jsonl"
@@ -1167,6 +1170,19 @@ def _main(argv: list[str] | None, stack: ExitStack) -> int:
                 "mean_score": round(sum(r["score"] for r in sub) / len(sub), 4),
                 "mean_outer_prompt_tokens": round(sum(r["outer_prompt_tokens"] for r in sub) / len(sub), 1),
             }
+    billed = round(sum(float(r.get("outer_cost_usd") or 0.0) for r in all_results), 8)
+    record_benchmark_pricing(
+        out_dir,
+        summary,
+        model=ns.model,
+        backend=ns.backend,
+        billed_cost_usd=billed,
+        tracker=chat_fn,
+        jev_usd_per_mtok=JEV_INPUT_USD_PER_MTOK,
+        prompt_tokens=sum(int(r.get("outer_prompt_tokens") or 0) for r in all_results),
+        completion_tokens=sum(int(r.get("outer_completion_tokens") or 0) for r in all_results),
+        cached_tokens=sum(int(r.get("outer_cached_tokens") or 0) for r in all_results),
+    )
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print("\n=== OOLONG SUMMARY ===")
     print(json.dumps(summary, indent=2))

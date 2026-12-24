@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from semantic_risc.models import Ring0Denied, StoreError, SystemOneError
-from semantic_risc.pricing import extract_usage_cost_usd
+from semantic_risc.pricing import build_run_pricing_record, extract_usage_cost_usd
 from semantic_risc.ram import norm_path
 from semantic_risc.ring0 import redact_secrets
 from semantic_risc.workspace import (
@@ -315,6 +315,7 @@ class RlmAgentReport:
     trace_events: list[dict[str, Any]] = field(default_factory=list)
     proposed_patches: list[ProposedPatch] = field(default_factory=list)
     outer_attempts: list[dict[str, Any]] = field(default_factory=list)
+    pricing: dict[str, Any] = field(default_factory=dict)
 
     def jev_billed_input_tokens_kind(self) -> str:
         """Mock token counts are simulated workload, not TypeSafe-billed tokens."""
@@ -363,6 +364,8 @@ class RlmAgentReport:
             "trace_jsonl": self.trace_jsonl,
             "trace_events": list(self.trace_events),
             "proposed_patches": [p.to_dict() for p in self.proposed_patches],
+            "pricing": dict(self.pricing),
+            **{key: self.pricing[key] for key in self.pricing},
         }
 
 
@@ -1294,4 +1297,36 @@ def run_rlm_agent(
         trace_events=trace_events,
         proposed_patches=proposed_patches,
         outer_attempts=outer_attempts,
+        pricing=_pricing_record_for_attempts(
+            model=active_model,
+            backend=backend,
+            billed_cost_usd=outer_cost_usd,
+            attempts=outer_attempts,
+        ),
+    )
+
+
+def _pricing_record_for_attempts(
+    *,
+    model: str,
+    backend: str,
+    billed_cost_usd: float,
+    attempts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    providers = [
+        str(item.get("response_provider")).strip()
+        for item in attempts
+        if isinstance(item.get("response_provider"), str) and str(item.get("response_provider")).strip()
+    ]
+    unique = list(dict.fromkeys(providers))
+    prompt_tokens = sum(int(item.get("prompt_tokens") or 0) for item in attempts if item.get("outcome") == "response")
+    completion_tokens = sum(int(item.get("completion_tokens") or 0) for item in attempts if item.get("outcome") == "response")
+    return build_run_pricing_record(
+        model=model,
+        billed_cost_usd=billed_cost_usd,
+        backend=backend,
+        resolved_provider=unique[0] if len(unique) == 1 else None,
+        jev_usd_per_mtok=JEV_INPUT_USD_PER_MTOK,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
     )

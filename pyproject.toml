@@ -16,7 +16,8 @@ dependencies = ["pydantic>=2.6"]
 semrisc = "semantic_risc.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pyarrow>=18"]
+hf-parquet = ["pyarrow>=18"]
 
 [project.urls]
 Homepage = "https://github.com/CameronBeebe/semantic-ring-0"

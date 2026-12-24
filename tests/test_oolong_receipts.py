@@ -144,7 +144,22 @@ def test_same_identity_resume_keeps_success_and_retries_error(tmp_path, monkeypa
     rows = [json.loads(ln) for ln in (out / "results.jsonl").read_text().splitlines()]
     assert len(rows) == 2 and {r["id"] for r in rows} == {1, 2}
     assert all(r["error"] is None for r in rows)
-    assert (out / "manifest.json").read_bytes() == manifest_before
+    before = json.loads(manifest_before)
+    after = json.loads((out / "manifest.json").read_text())
+    assert after["run_identity"] == before["run_identity"]
+    pricing_keys = {
+        "pricing_source", "pricing_fetched_utc", "pricing_model", "resolved_provider",
+        "resolved_endpoint", "endpoint_match", "returned_endpoints", "discount",
+        "promo_prompt_usd_per_mtok", "promo_completion_usd_per_mtok",
+        "promo_input_cache_read_usd_per_mtok", "regular_prompt_usd_per_mtok",
+        "regular_completion_usd_per_mtok", "regular_input_cache_read_usd_per_mtok",
+        "billed_cost_usd", "regular_list_cost_usd", "pricing_note",
+        "jev_pricing_usd_per_mtok", "jev_pricing_source", "jev_pricing_note",
+        "pricing_unavailable_reason",
+    }
+    assert {k: v for k, v in after.items() if k not in pricing_keys} == {
+        k: v for k, v in before.items() if k not in pricing_keys
+    }
 
 
 def test_resume_rejects_out_of_cohort_rows(tmp_path, monkeypatch):

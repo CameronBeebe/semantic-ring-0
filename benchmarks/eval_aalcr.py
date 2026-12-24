@@ -42,6 +42,7 @@ if str(SEMRISC_ROOT / "src") not in sys.path:
 
 from run_receipts import canonical_digest, checked_completed, lock_run, runner_digest
 
+from semantic_risc.pricing import OpenRouterCallTracker, record_benchmark_pricing
 from semantic_risc.rlm import (
     DEFAULT_PAID_RLM_MODEL,
     JEV_INPUT_USD_PER_MTOK,
@@ -324,8 +325,12 @@ def _main(argv: list[str] | None, stack: ExitStack) -> int:
     with (out_dir / "invocations.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"timestamp_utc": ts, "resume": ns.resume, "workers": ns.workers}) + "\n")
 
-    chat_fn = _make_openrouter_chat_fn(timeout_s=180.0, top_p=0.95, max_tokens=ns.max_tokens, max_retries=3)
-    judge_chat_fn = _make_openrouter_chat_fn(timeout_s=60.0, top_p=None, max_tokens=32, max_retries=3)
+    chat_fn = OpenRouterCallTracker(
+        _make_openrouter_chat_fn(timeout_s=180.0, top_p=0.95, max_tokens=ns.max_tokens, max_retries=3)
+    )
+    judge_chat_fn = OpenRouterCallTracker(
+        _make_openrouter_chat_fn(timeout_s=60.0, top_p=None, max_tokens=32, max_retries=3)
+    )
     lock = threading.Lock()
     doc_locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
     all_results: list[dict[str, Any]] = list(completed.values())
@@ -421,6 +426,22 @@ def _main(argv: list[str] | None, stack: ExitStack) -> int:
                 "n": len(sub),
                 "accuracy": round(sum(1 for r in sub if r["correct"]) / len(sub), 4),
             }
+    billed = round(
+        sum(float(r.get("outer_cost_usd") or 0.0) + float(r.get("judge_cost_usd") or 0.0) for r in all_results),
+        8,
+    )
+    record_benchmark_pricing(
+        out_dir,
+        summary,
+        model=ns.model,
+        backend=ns.backend,
+        billed_cost_usd=billed,
+        tracker=chat_fn,
+        jev_usd_per_mtok=JEV_INPUT_USD_PER_MTOK,
+        prompt_tokens=sum(int(r.get("outer_prompt_tokens") or 0) for r in all_results),
+        completion_tokens=sum(int(r.get("outer_completion_tokens") or 0) for r in all_results),
+        cached_tokens=sum(int(r.get("outer_cached_tokens") or 0) for r in all_results),
+    )
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print("\n=== AA-LCR SUMMARY ===")
     print(json.dumps(summary, indent=2))

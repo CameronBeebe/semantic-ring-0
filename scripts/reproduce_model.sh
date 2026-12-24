@@ -200,7 +200,7 @@ ensure_oolong_inputs() {
   if [[ "$need_repro" == "0" && "$need_pairs" == "0" ]]; then
     return 0
   fi
-  local fetch_args=(python benchmarks/hf_oolong.py)
+  local fetch_args=(--extra hf-parquet python benchmarks/hf_oolong.py)
   if [[ "$need_repro" == "1" ]]; then
     fetch_args+=(--repro)
   fi
@@ -391,10 +391,20 @@ manifest = {
     "profile": sys.argv[4],
     "summaries": {},
 }
+pricing_fields = (
+    "pricing_source", "pricing_fetched_utc", "resolved_endpoint", "returned_endpoints",
+    "discount", "promo_prompt_usd_per_mtok", "promo_completion_usd_per_mtok",
+    "regular_prompt_usd_per_mtok", "regular_completion_usd_per_mtok",
+    "billed_cost_usd", "regular_list_cost_usd", "pricing_note",
+    "jev_pricing_usd_per_mtok", "jev_pricing_source", "pricing_unavailable_reason",
+)
+manifest["pricing"] = {}
 for name in ("oolong200_direct_jev", "oolong200_decomposed", "oolong131k_direct_jev", "oolong131k_decomposed", "oolong_pairs", "swebench_lite", "aalcr", "hard51"):
     sp = out_root / name / "summary.json"
     if sp.is_file():
-        manifest["summaries"][name] = json.loads(sp.read_text(encoding="utf-8"))
+        summary = json.loads(sp.read_text(encoding="utf-8"))
+        manifest["summaries"][name] = summary
+        manifest["pricing"][name] = {key: summary.get(key) for key in pricing_fields}
 (out_root / "repro_summary.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 print(f"\nWrote consolidated summary: {out_root / 'repro_summary.json'}")
 PY
