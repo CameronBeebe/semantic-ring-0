@@ -85,16 +85,62 @@ run_cmd() {
   "$@"
 }
 
+have_uv() {
+  command -v uv >/dev/null 2>&1
+}
+
+OFFLINE_FALLBACK_NOTED=0
+
+run_pinned() {
+  if have_uv; then
+    run_cmd uv run --frozen "$@"
+    return
+  fi
+  if [[ "$MODE" != "offline" ]]; then
+    echo "uv is required for pinned live reproducibility against uv.lock." >&2
+    echo "Install uv, then run: uv sync --frozen" >&2
+    exit 2
+  fi
+  if [[ "$DRY_RUN" == "1" ]]; then
+    run_cmd uv run --frozen "$@"
+    return
+  fi
+  if [[ "$OFFLINE_FALLBACK_NOTED" != "1" ]]; then
+    echo "uv is not installed. Running the offline check with PYTHONPATH=src:. python3." >&2
+    echo "Install uv to use the pinned uv.lock path: uv sync --frozen" >&2
+    OFFLINE_FALLBACK_NOTED=1
+  fi
+  export PYTHONPATH="${ROOT_DIR}/src:${ROOT_DIR}${PYTHONPATH:+:$PYTHONPATH}"
+  if [[ "$1" == "--extra" ]]; then
+    shift 2
+    run_cmd python3 -m "$@"
+    return
+  fi
+  if [[ "$1" == "python" ]]; then
+    shift
+    run_cmd python3 "$@"
+    return
+  fi
+  echo "Unsupported offline fallback command: $*" >&2
+  exit 2
+}
+
 if [[ "$MODE" == "offline" ]]; then
   echo "=== Offline zero-spend verification (uv.lock) ==="
-  run_cmd uv run --frozen --extra dev pytest -q
-  run_cmd uv run --frozen python benchmarks/audit_reported_results.py
-  run_cmd uv run --frozen python benchmarks/eval_swebench_localize.py --offline-smoke
-  run_cmd uv run --frozen python benchmarks/eval_oolong.py --offline-smoke
-  run_cmd uv run --frozen python benchmarks/eval_oolong_pairs.py --offline-smoke
-  run_cmd uv run --frozen python benchmarks/eval_aalcr.py --offline-smoke
+  run_pinned --extra dev pytest -q
+  run_pinned python benchmarks/audit_reported_results.py
+  run_pinned python benchmarks/eval_swebench_localize.py --offline-smoke
+  run_pinned python benchmarks/eval_oolong.py --offline-smoke
+  run_pinned python benchmarks/eval_oolong_pairs.py --offline-smoke
+  run_pinned python benchmarks/eval_aalcr.py --offline-smoke
   echo "=== Offline verification complete ==="
   exit 0
+fi
+
+if ! have_uv; then
+  echo "uv is required for pinned live reproducibility against uv.lock." >&2
+  echo "Install uv, then run: uv sync --frozen" >&2
+  exit 2
 fi
 
 if [[ "$MODE" != "live" ]]; then

@@ -11,3 +11,5 @@ build/
 *.jsonl
 out/
 results/
+scorecard.json
+scorecard.md

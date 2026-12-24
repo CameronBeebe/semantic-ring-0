@@ -120,7 +120,7 @@ def test_cli_warns_on_empty_index_and_skipped_txt_without_breaking_json(
 ) -> None:
     repo = tmp_path / "packet"
     repo.mkdir()
-    (repo / "bot1117.txt").write_text("PDF extracted packet text\n", encoding="utf-8")
+    (repo / "sample_transcript.txt").write_text("PDF extracted packet text\n", encoding="utf-8")
 
     assert cli_main(["glob", "--repo", str(repo), "--backend", "mock", "--json", "packet"]) == 0
     captured = capsys.readouterr()
@@ -188,3 +188,20 @@ def test_cli_warns_when_oversized_files_are_skipped(
     json.loads(captured.out)
     assert "--max-file-bytes" in captured.err
     assert "larger than max_file_bytes=40" in captured.err
+
+
+def test_cli_agent_missing_openrouter_key_fails_cleanly(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "ok.py").write_text("ok = True\n", encoding="utf-8")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    assert cli_main(["agent", "--repo", str(repo), "--backend", "mock", "summarize"]) == 2
+    captured = capsys.readouterr()
+    assert "OPENROUTER_API_KEY is not set" in captured.err
+    assert "Traceback" not in captured.err
+    assert "Traceback" not in captured.out

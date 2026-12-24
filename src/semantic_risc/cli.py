@@ -122,19 +122,29 @@ def main(argv: list[str] | None = None) -> int:
 
     if ns.cmd == "agent":
         route = {"fallback_model": ns.fallback_model or None} if hasattr(ns, "fallback_model") else {}
-        report = run_rlm_agent(
-            repo_path,
-            ns.task,
-            model=ns.model,
-            backend=ns.backend,
-            extensions=_exts(ns.ext),
-            include_tests=ns.include_tests,
-            max_files=ns.max_files,
-            max_file_bytes=ns.max_file_bytes,
-            max_turns=ns.max_turns,
-            trace_jsonl=ns.trace_jsonl,
-            **route,
-        )
+        try:
+            report = run_rlm_agent(
+                repo_path,
+                ns.task,
+                model=ns.model,
+                backend=ns.backend,
+                extensions=_exts(ns.ext),
+                include_tests=ns.include_tests,
+                max_files=ns.max_files,
+                max_file_bytes=ns.max_file_bytes,
+                max_turns=ns.max_turns,
+                trace_jsonl=ns.trace_jsonl,
+                **route,
+            )
+        except RuntimeError as exc:
+            if "OPENROUTER_API_KEY" in str(exc):
+                print(
+                    "OPENROUTER_API_KEY is not set. semrisc agent needs an outer-LLM key "
+                    "even when --backend mock is used for Jev.",
+                    file=sys.stderr,
+                )
+                return 2
+            raise
         _emit_repo_index_warnings(
             catalog_files=report.catalog_files,
             skipped=report.skipped,

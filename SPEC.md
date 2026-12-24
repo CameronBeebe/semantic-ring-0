@@ -183,10 +183,10 @@ Return values of opcodes live in the Code Mode runtime (the host process, in thi
 ### The only alias
 
 ```python
-JEV_MODEL = "jev-latest"
+JEV_MODEL = "jev-1.16.0"
 ```
 
-Every request this harness builds sets `model` to that alias. `SystemOneRequest.model` is the literal `"jev-latest"`; a resolved id such as `"jev-1.14.0"` is rejected at validation time if someone tries to send it. The resolved id travels in the other direction, on the response, and is stored. The two strings are not interchangeable. `jev-latest` is a moving pointer. `response.model` is the snapshot that actually ran.
+Every request this harness builds sets `model` to that alias. `SystemOneRequest.model` is the literal `"jev-1.16.0"`; a different id is rejected at validation time if someone tries to send it. The resolved id travels in the other direction, on the response, and is stored. The two strings are not interchangeable. `jev-1.16.0` is the pinned request alias. `response.model` is the snapshot that actually ran.
 
 ### One request
 
@@ -196,7 +196,7 @@ Every request this harness builds sets `model` to that alias. `SystemOneRequest.
 
 ```json
 {
-  "model": "jev-latest",
+  "model": "jev-1.16.0",
   "state": {"artifact_id": "art_…", "text": "…", "spans": {"s0": "…", "s1": "…"}},
   "questions": {
     "s0": {"type": "noul", "instructions": {"task": "Does `spans.s0` match the query?", "query": "…", "span_id": "s0"}},
@@ -334,7 +334,6 @@ Current `main` additionally includes `workspace.py` (`open_repo`), `cli.py` / `c
 - Multi-tenant authentication. Ring-0 is an in-process capability check. It is not an identity provider.
 - Running DSPy, ReAnchor, or Pydantic Evals inside a request. They are the offline loop described in section 5.
 - Image and `box` questions.
-- Pushing this work to `main`, or merging it, from the prototype itself. `main` stays the stub until review.
 
 ## References
 

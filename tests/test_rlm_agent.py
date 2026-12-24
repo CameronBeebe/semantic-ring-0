@@ -905,7 +905,7 @@ def test_list_handles_reports_loaded_files_and_txt_skip_hint(tmp_path: Path) -> 
     from semantic_risc.rlm import _dispatch_mmu_tool
     from semantic_risc.workspace import open_repo
 
-    (tmp_path / "bot1117.txt").write_text("extracted packet\n", encoding="utf-8")
+    (tmp_path / "sample_transcript.txt").write_text("extracted packet\n", encoding="utf-8")
     with open_repo(tmp_path, backend="mock") as ctx:
         payload, _, _ = _dispatch_mmu_tool(ctx, "list_handles", {})
         assert payload["total_repo_files"] == 0

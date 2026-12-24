@@ -299,6 +299,8 @@ def run_case(
 
 
 def write_scorecard(scorecard: dict[str, Any], json_path: str, md_path: str) -> None:
+    Path(json_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(md_path).parent.mkdir(parents=True, exist_ok=True)
     Path(json_path).write_text(json.dumps(scorecard, indent=2, sort_keys=False) + "\n", encoding="utf-8")
     lines: list[str] = ["# semantic-RISC benchmark scorecard", ""]
     meta = scorecard["meta"]
@@ -609,8 +611,8 @@ def main(argv: list[str] | None = None, baseline_fn: BaselineFn | None = None) -
     parser.add_argument("--backend", choices=["mock", "jev"], default="mock")
     parser.add_argument("--baseline-model", default=None, help="compare against an OpenRouter chat model, e.g. openai/gpt-4.1-mini")
     parser.add_argument("--rank-mode", choices=["score", "pairwise"], default="score", help="sem_rank ranking mode")
-    parser.add_argument("--json", default="scorecard.json")
-    parser.add_argument("--markdown", default="scorecard.md")
+    parser.add_argument("--json", default="/tmp/semantic-risc/scorecard.json")
+    parser.add_argument("--markdown", default="/tmp/semantic-risc/scorecard.md")
     args = parser.parse_args(argv)
 
     baseline: BaselineFn | None = baseline_fn

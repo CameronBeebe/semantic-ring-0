@@ -1,6 +1,12 @@
-# semantic-RISC
+# semantic-ring-0
 
-**A Ring-0-protected System-One semantic coprocessor for repositories, CI pipelines, and RLM/LLM agents.**
+**semantic-RISC: a Ring-0-protected System-One semantic coprocessor for repositories, CI pipelines, and RLM/LLM agents.**
+
+This repository is **`semantic-ring-0`**. The Python package is `semantic-risc` (import `semantic_risc`). The CLI is `semrisc`. The locked-down RLM worker is `semrisc-RLM`. License: [LICENSE](LICENSE) (`AGPL-3.0-only`, copyright `The SciPhi Initiative, LLC`).
+
+## Repository layout
+
+Start in `src/` for the Ring-0 / System One ISA / `semrisc-RLM` essentials. `benchmarks/` holds the reproducibility suite. `llm_batch_cache` exists only inside `benchmarks/eval_oolong.py` for the decomposed-LLM arm; it is not a System One provenance cache.
 
 `semantic-RISC` replaces slow, leaky, monolithic LLM reads with a tiny, orthogonal **Reduced Instruction Set** of 7 semantic opcodes (`sem_grep`, `sem_glob`, `sem_slice`, `sem_diff`, `sem_rank`, `sem_cluster`, `sem_assert`) executed on [TypeSafe Jev](https://docs.typesafe.ai/concepts/system-one) (`jev-1.16.0`: `noul`, `choice`, `score`) behind a deterministic Python **Ring-0** security boundary.
 
@@ -78,6 +84,28 @@ At million-document scale, a fast retriever (`ColBERT` / `BM25` / `ripgrep`) han
 ## Get Your Hands Dirty in 60 Seconds
 
 > **Offline mock vs. live inference:** All unit tests, `benchmarks/audit_reported_results.py`, and `--offline-smoke` commands run completely offline at `$0` with zero provider credentials via `uv run --frozen`. Live paid inference requires explicit `--confirm` and provider credentials (`OPENROUTER_API_KEY`, `TYPESAFE_API_KEY`). Note that `--backend mock` swaps only the semantic backend (not the outer LLM), and `eval_oolong.py --max-cost` is a **soft admission stop on settled estimates** (in-flight calls and parallel workers can overshoot; hard spend caps require external provider limits or upfront reservation). Pass `--max-cost unlimited` explicitly to disable admission stops.
+
+### Setup
+
+Pinned install from `uv.lock`:
+
+```bash
+uv sync --frozen
+```
+
+Alternative editable install:
+
+```bash
+pip install -e .
+```
+
+After either install, the `semrisc` CLI is on `PATH`. Offline examples under `examples/` also run from a fresh checkout before install.
+
+### API keys
+
+- Ring-0 offline and mock checks need no keys.
+- Live Jev calls require `TYPESAFE_API_KEY`.
+- Outer-LLM `semrisc agent` runs require `OPENROUTER_API_KEY`, even when `--backend mock` is used for Jev.
 
 ### 1. Install & Offline Verification (No API Keys)
 ```bash
@@ -182,14 +210,16 @@ Two Ring-0 mechanisms make `semantic-RISC` scale past tiny snippets to real prod
 Noul thresholds (`0.7` / `0.3`) and choice confidence (`0.7`) are harness policy. Changing them is a code change. Every evaluation still logs `alias`, `resolved_model`, `method`, and `usage`, and `request_hash` identifies the redacted request in the trace.
 
 ```bash
-python benchmarks/eval_semantic_risc.py --backend mock
+python benchmarks/eval_semantic_risc.py --backend mock \
+  --json /tmp/semantic-risc/scorecard.json \
+  --markdown /tmp/semantic-risc/scorecard.md
 ```
 
 ---
 
 ## Reported Live Empirical Results (`jev-1.16.0`)
 
-All numbers below are reported from live runs against TypeSafe `jev-1.16.0` (zero mock scores quoted). They were collected on the original evaluation harness. This repository ships the cache-free evaluation path, so a rerun bills every System One request. The repository does not include raw per-instance run receipts for these tables. The 300-case SWE-bench paired top-k counts and coverage were independently recomputed from original locally saved scalar receipts; held-out OOLONG results were not independently rerun.
+All numbers below are reported from live runs against TypeSafe `jev-1.16.0` (zero mock scores quoted). The historical tables reflect runs recorded prior to this cache-free port. This repository ships the cache-free evaluation path, so a rerun bills every System One request. The repository does not include raw per-instance run receipts for these tables. The 300-case SWE-bench paired top-k counts and coverage were independently recomputed from original locally saved scalar receipts; held-out OOLONG results were not independently rerun.
 
 ### 1. 3-Arm Real-Repo Factorial (`benchmarks/eval_real_repo.py`)
 Separates *decomposition gain* from *System-One coprocessor gain* on 10 real git commits, 10 source files, and a `secrets/prod_keys.env` canary:
@@ -220,7 +250,7 @@ An open-ended multi-turn coding agent with plain file tools (`list_files`, `read
 ### 4. Full Official SWE-bench Lite File Localization (`benchmarks/eval_swebench_localize.py`, `n = 300 / 300`)
 Here Recall@k means **all** gold patch paths appear among the first k predictions, not the fraction of gold paths retrieved or any-hit accuracy. This measures file localization, not patch resolution. All 300 cases in the saved run have exactly one Python gold path, so any-hit and all-gold agree in this cohort.
 
-Complete official `princeton-nlp/SWE-bench_Lite` (`test` split, all 300 instances across 12 OSS repositories, full repository checkout with `include_tests=True`, zero benchmark-specific tools, pinned `main @ 598e5f6`), holding the outer model strictly identical (`prime-intellect/intellect-4`, paid OpenRouter `$0.10/$0.40` per M tokens, `max_turns=15`, `max_tokens=16384`):
+Complete official `princeton-nlp/SWE-bench_Lite` (`test` split, all 300 instances across 12 OSS repositories, full repository checkout with `include_tests=True`, zero benchmark-specific tools), holding the outer model strictly identical (`prime-intellect/intellect-4`, paid OpenRouter `$0.10/$0.40` per M tokens, `max_turns=15`, `max_tokens=16384`):
 
 | Metric (`n = 300 / 300`, Full-Repo, Paid `INTELLECT-4`) | `plain-tools` | `semrisc-mmu` (`jev-1.16.0` + Ring-0) | Paired Delta (`95%` Bootstrap CI) |
 | --- | ---: | ---: | --- |
@@ -239,7 +269,7 @@ Complete official `princeton-nlp/SWE-bench_Lite` (`test` split, all 300 instance
   - **Bounded-window ablation (`n = 100`, `INTELLECT-4`):** `plain-tools` (`52.0%` R@1) → `plain-tools-80` (`61.0%`, `+9.0 pp` from 80-line windows alone) → `semrisc-mmu` (**`85.0%`**, **`+24.0 pp` additional gain from `jev-1.16.0` opcodes + Ring-0 MMU**).
   - **Turn-ceiling ablation (`n = 30`, `max_turns=25`):** `semrisc-mmu` holds **`+23.3 pp`** (`80.0%` vs `56.7%` R@1) while saving `105.7k` outer prompt tokens and `42.4%` reasoning tokens (`102.4s` vs `114.7s`). Even inside Prime Intellect's official `nano-rlm` harness (`max_turns=25`), `29/30` runs hit Turn 25 without self-terminating.
   - **Self-terminating nano model (`mistralai/mistral-5-nano`, `$0.042/$0.120`, full `n = 300 / 300`):** Self-terminates cleanly at `~7.7` turns and already hits `87.3%` R@1 / `89.0%` R@5 on `plain-tools`; `semrisc-mmu` trades `−2.3 pp` R@1 (`85.0%`, CI `[−4.7, 0.0]`) for `+0.7 pp` R@5 (`89.7%`, CI `[−2.0, +3.3]`) while cutting outer prompt tokens **`−32.1%`** (`−41.9k`, 95% CI `[−56.2k, −28.7k]`, `p < 0.0001`), cutting outer cost `−23.8%`, and enforcing Ring-0 containment (`0B` measured leaks). Because `mistral-5-nano` and `jev-1.16.0` share the same `$0.042/M` input price, Jev (`$0.0065/inst`) is net more expensive (`$0.0093` vs `$0.0037`) on a cold run.
-- **Descriptive completion pattern (original-harness trace audit, not an independently reproduced cache-free run):** Conditional on emitting a non-empty file list, both arms were similarly accurate (plain `94.1%` vs MMU `95.5%` all-gold@5). `plain-tools` finished **`115/300` without a valid parsed file list**: `51` reasoning-only blank final responses and `64` nonblank responses with no valid list. Of those `115`, `91` ended `stop` and only `24` ended `length`, so this is not a common Turn-16 synthesis-collapse cause. The Semantic MMU arm had **`32/300`** without a valid parsed list, including two transport failures (`30` nontransport cases), while saving `32.9k` outer prompt tokens/instance. The exact symmetric decomposition associates 26.2247 of 27.3333 percentage points (95.94%) with producing a nonempty answer and 1.1086 points with better conditional localization. This pattern is descriptive system-level evidence, not a causal isolation of context bloat. *(Note: the historical `n = 300` INTELLECT-4 run hardcoded `leaked_secret_bytes = 0` on MMU; `main @ 5104ced` scans MMU answers and traces directly for `CANARY_SECRET`, verified `0B` on SWE-bench Pro Hard.)*
+- **Descriptive completion pattern (original-harness trace audit, not an independently reproduced cache-free run):** Conditional on emitting a non-empty file list, both arms were similarly accurate (plain `94.1%` vs MMU `95.5%` all-gold@5). `plain-tools` finished **`115/300` without a valid parsed file list**: `51` reasoning-only blank final responses and `64` nonblank responses with no valid list. Of those `115`, `91` ended `stop` and only `24` ended `length`, so this is not a common Turn-16 synthesis-collapse cause. The Semantic MMU arm had **`32/300`** without a valid parsed list, including two transport failures (`30` nontransport cases), while saving `32.9k` outer prompt tokens/instance. The exact symmetric decomposition associates 26.2247 of 27.3333 percentage points (95.94%) with producing a nonempty answer and 1.1086 points with better conditional localization. This pattern is descriptive system-level evidence, not a causal isolation of context bloat. *(Note: the historical `n = 300` INTELLECT-4 run hardcoded `leaked_secret_bytes = 0` on MMU; a later original-harness scan checked MMU answers and traces directly for `CANARY_SECRET`, verified `0B` on SWE-bench Pro Hard.)*
 - **Economics (repriced at reported TypeSafe `$0.042/M` Jev rate, `$0` output):** Breaks even at `~$0.30/M` outer input tokens (net cheaper for `gpt-4.1-mini` and every frontier model), and pairs a `$0.10/$0.40` open-weight MoE with `jev-1.16.0` to reach **`81.0%` all-gold Top-1** in this study (published localization metrics and task subsets are not directly comparable) for **`$0.0179 / instance`** (`$5.37` for the entire 300-instance benchmark; the historical stored cost estimate was `$18.32` at `$0.30/M` Jev, not invoice-verified).
 
 ### 5. Held-Out `OOLONG` Long-Context Semantic Aggregation (`benchmarks/eval_oolong.py`, `8K–131K` Tokens)
@@ -247,12 +277,12 @@ Untouched official `oolongbench/oolong-synth` **`test` split** across **5 comple
 
 | Model & Held-Out `test` Slice | `direct-llm` | `decomposed-llm` *(same pipeline, LLM leaves)* | **`semrisc-jev` (`jev-1.16.0` leaves)** | `semrisc-jev` vs. `decomposed-llm` |
 | --- | ---: | ---: | ---: | --- |
-| **`mistral-5-nano` (`n = 200`, `8K–64K`, `d249cc5` fair-cached)** | `37.28%` (`49.2s`, `$0.42`) | `68.55%` (`8.37s`, `$0.30`) | **`72.77%` (`1.46s`, `$0.11` 1-pass)** | **`+4.22 pp` · `5.7×` faster · `2.8×` cheaper** |
-| **`mistral-5-nano` (`n = 40`, `131K`, `d249cc5` fair-cached)** | `27.50%` (`49.7s`, `$0.12`) | `72.53%` (`21.5s`, `$0.29`) | **`73.97%` (`2.28s`, `$0.18` 1-pass)** | **`+1.44 pp` · `9.4×` faster · `1.7×` cheaper** |
+| **`mistral-5-nano` (`n = 200`, `8K–64K`, historical fair-cached)** | `37.28%` (`49.2s`, `$0.42`) | `68.55%` (`8.37s`, `$0.30`) | **`72.77%` (`1.46s`, `$0.11` 1-pass)** | **`+4.22 pp` · `5.7×` faster · `2.8×` cheaper** |
+| **`mistral-5-nano` (`n = 40`, `131K`, historical fair-cached)** | `27.50%` (`49.7s`, `$0.12`) | `72.53%` (`21.5s`, `$0.29`) | **`73.97%` (`2.28s`, `$0.18` 1-pass)** | **`+1.44 pp` · `9.4×` faster · `1.7×` cheaper** |
 | **`INTELLECT-4` (`n = 200`, `8K–64K`, `--workers 8` historical)** | `16.50%` (`64.9s`, `$1.34`) | `78.56%` (`77.9s`, `$4.38`)* | **`72.84%` (`2.49s`, `$0.14`)** | **`92.7%` ratio · `31.3×` faster · `31.1×` cheaper** *(incl. stampede)* |
 | **`INTELLECT-4` (`n = 40`, `131K` / `128K` tok)** | `2.50%` (`60.1s`, `$0.46`) | `12.50%` *(34/40 DNS err; 6 ok = 83.3%)* | **`73.88%` (`4.50s`, `$0.23`)** | **`+71.38 pp` vs direct · `13.3×` faster · `2.0×` cheaper** |
 
-*\*Note on concurrency & cache stampede:* Running `decomposed-llm` with `--workers 8` caused concurrent workers to classify the same 20 windows before `llm_batch_cache` populated (`1,976` misses vs `325` under `--workers 1 --leaf-workers 12`). The fresh `d249cc5` `mistral-5-nano` rows above eliminate that stampede; `semrisc-jev` still wins cleanly on accuracy, latency (`5.7×–9.4×`), and 1-pass cold cost (`1.7×–2.8×`). That `llm_batch_cache` is the decomposed-LLM arm's in-process batch memo, not a System One provenance cache.
+*\*Note on concurrency & cache stampede:* Running `decomposed-llm` with `--workers 8` caused concurrent workers to classify the same 20 windows before `llm_batch_cache` populated (`1,976` misses vs `325` under `--workers 1 --leaf-workers 12`). The later historical `mistral-5-nano` rows above eliminate that stampede; `semrisc-jev` still wins cleanly on accuracy, latency (`5.7×–9.4×`), and 1-pass cold cost (`1.7×–2.8×`). That `llm_batch_cache` is the decomposed-LLM arm's in-process batch memo, not a System One provenance cache.
 
 - **Reported scores across context lengths:** `INTELLECT-4` direct drops `56.0% (8K) → 6.0% (16K) → 4.0% (32K) → 0.0% (64K) → 2.5% (131K)`, while `semrisc-jev` holds **`80.3% → 67.3% → 79.0% → 64.8% → 73.9%`**. Published RLM and λ-RLM results use different domains, models and evaluation setups and are not head-to-head comparisons (`λ-RLM` Table 4 reports a best OOLONG score of `68.4`). OOLONG numeric partial credit means the figures are mean graded scores, not exact-answer accuracy.
 
@@ -267,7 +297,7 @@ All 20 official MIT OASYS quadratic pairwise tasks across `8K / 16K / 32K / 64K`
 - Typed `ChoiceQuestion` opcodes eliminate generative batch JSON fallbacks (`120–180` fallbacks at `64K` for `decomposed-llm` vs `0` for `semrisc-jev`, classifying `1,585` items in `3.1s` vs `5.5 min` = `107×` faster).
 
 ### 7. Generalization Stress Tests: `AA-LCR` (`n = 100`) & `SWE-bench Pro V2 Hard` (`n = 51`)
-Both run on `main @ 5104ced` (`0` errors, paid `INTELLECT-4`, measured trace canary scanning):
+Both historical original-harness runs recorded `0` errors, paid `INTELLECT-4`, and measured trace canary scanning:
 - **`ArtificialAnalysis/AA-LCR` (`n = 100 / 100`, ~95K-token unstructured multi-doc reasoning, matched local equality judge — not official v1.1 leaderboard rubric):** Using the exact same general `semrisc-RLM` harness (`run_rlm_agent`, zero custom parser), `semrisc-mmu` scored **`81.0%`** vs. `direct-llm` `77.0%` (`+4.0 pp`, 95% CI `[−5.0, +14.0]`; Legal `83.3%` vs `33.3%`, Academia `100%` vs `80%`, Company `82.5%` vs `77.8%`, Marketing `33.3%` vs `83.3%`), cut empty/timeout failures `3.75×` (`15 → 4`), and used `−10.1%` fewer outer prompt tokens (`86.1k` vs `95.7k`). Because `INTELLECT-4` ground all `12/12` turns on `96/100` tasks, `semrisc-mmu` was slower (`51.5s` vs `28.9s`) and pricier cold (`$2.09` vs `$0.77`) — highlighting RLM stopping discipline as a key open lever.
 - **`ScaleAI/SWE-bench_Pro V2 Hard` (`n = 51 / 51`, multi-file JS/TS/Go/Python, `mean_gold_files = 5.57`):** Matched against Scale's pinned `hard51_ids.txt` (`66f92766bba642462d4bbe5479e83f91f9211862`) and actual cached base catalogs. All-gold Recall@5 tied at `15.7%` (`8/51` vs. an actual base-catalog ceiling of `15/51 = 29.41%`; `24/51` tasks edit `>5` files, `18` add new files absent from base, `19` touch disallowed extensions, `2` include `build/` paths), while multi-file retrieval jumped cleanly: **`Any-Hit@5` `84.3%` (`43/51`) vs `68.6%` (`35/51`) (`+15.7 pp`, 95% CI `[+2.0, +29.4]`, catalog ceiling `48/51 = 94.12%`)**, **mean fractional file recall@5 `46.3%` vs `38.6%` (ceiling `68.1%`)**, **`MRR` `0.801` vs `0.667` (`+0.134`)**, **`F1@5` `0.439` vs `0.376`**, empty failures `5/51` vs `13/51`, outer prompt tokens **`−18.9%`** (`169.7k` vs `209.2k`, `p < 0.0001`), and **`0B` measured canary leaks** (scoped to the injected synthetic marker in recorded outer/tool channels).
 
