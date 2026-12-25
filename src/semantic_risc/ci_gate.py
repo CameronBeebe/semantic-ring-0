@@ -33,7 +33,7 @@ from typing import Any
 
 from semantic_risc.backends import JevHttpBackend, MockSystemOneBackend
 from semantic_risc.isa import Harness
-from semantic_risc.models import Band, Policy
+from semantic_risc.models import Band, Policy, SystemOneError
 from semantic_risc.ram import L1Trace, RamStore
 from semantic_risc.ring0 import Ring0Gate, path_matches, redact_secrets
 
@@ -369,8 +369,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         policy_data = load_policy(args.policy)
         report = run_gate(repo, args.base, args.head, policy_data, args.backend)
-    except (subprocess.CalledProcessError, ValueError, TypeError, json.JSONDecodeError) as exc:
+    except (subprocess.CalledProcessError, ValueError, TypeError, json.JSONDecodeError, SystemOneError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        if "TYPESAFE_API_KEY" in str(exc):
+            print(
+                "Set TYPESAFE_API_KEY to use --backend jev, or pass --backend mock for an offline run.",
+                file=sys.stderr,
+            )
         return 2
 
     code = exit_code(report, args.fail_on)

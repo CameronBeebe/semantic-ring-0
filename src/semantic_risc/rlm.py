@@ -628,17 +628,13 @@ def _dispatch_mmu_tool(
                 continue
             if _is_secret_path(rel):
                 continue
+            # Same canonicalization/authorization as indexing and demand-paging.
+            try:
+                handle_id = ctx.ensure_loaded(rel)
+                text = ctx.harness.store.get(handle_id)
+            except (Ring0Denied, KeyError, OSError):
+                continue
             files_scanned += 1
-            if rel in ctx.handles_by_path:
-                text = ctx.harness.store.get(ctx.handles_by_path[rel])
-            else:
-                disk_path = (ctx.repo / rel).resolve()
-                if not disk_path.is_relative_to(ctx.repo):
-                    continue
-                try:
-                    text = disk_path.read_text(encoding="utf-8", errors="ignore")
-                except OSError:
-                    continue
             haystack = text.lower() if case_insensitive else text
             if needle not in haystack:
                 continue
@@ -706,24 +702,39 @@ def _dispatch_mmu_tool(
             )
         )
         unified = "".join(diff_lines)
+        # Same Ring-0 content redaction as read_range/find_literal: diff context lines
+        # can include secrets that sit next to the edited lines. Only the returned
+        # proposal text is redacted; matching above used the raw file and nothing is
+        # written to disk.
+        safe_unified, diff_redactions = redact_secrets(unified)
+        safe_rationale, rationale_redactions = redact_secrets(rationale)
+        redacted_count = diff_redactions + rationale_redactions
         proposal = ProposedPatch(
             path=rel,
-            rationale=rationale,
+            rationale=safe_rationale,
             line_start=ls,
             line_end=le,
-            unified_diff=unified,
+            unified_diff=safe_unified,
         )
         if proposed_patches is not None:
             proposed_patches.append(proposal)
+        payload: dict[str, Any] = {
+            "status": "proposed",
+            "disk_modified": False,
+            "path": rel,
+            "line_start": ls,
+            "line_end": le,
+            "unified_diff": safe_unified,
+            "secrets_redacted": redacted_count,
+        }
+        if redacted_count:
+            payload["redacted"] = True
+            payload["note"] = (
+                f"Ring-0 redacted {redacted_count} secret(s) in this proposal; "
+                "the displayed diff is sanitized and must not be applied verbatim. Disk untouched."
+            )
         return (
-            {
-                "status": "proposed",
-                "disk_modified": False,
-                "path": rel,
-                "line_start": ls,
-                "line_end": le,
-                "unified_diff": unified,
-            },
+            payload,
             False,
             0,
         )

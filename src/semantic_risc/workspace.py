@@ -19,6 +19,7 @@ from semantic_risc.backends import (
 from semantic_risc.isa import ExcerptStrategy, Harness
 from semantic_risc.models import (
     ISA_ACTIONS,
+    Ring0Denied,
     AssertResult,
     Capability,
     ClusterResult,
@@ -132,20 +133,19 @@ class RepoCoprocessor:
         """Demand-page an admitted catalog file into RamStore behind Ring-0 (thread-safe)."""
         stripped = rel_path.removeprefix("repo/")
         with self._load_lock:
+            # Re-authorize on every access (including already-loaded files) so a path
+            # swapped for a symlink after indexing cannot be served from RamStore.
+            try:
+                disk_path = authorize_repo_file(self.repo, stripped)
+            except Ring0Denied:
+                self.handles_by_path.pop(stripped, None)
+                self.catalog.pop(stripped, None)
+                raise
             if stripped in self.handles_by_path:
                 return self.handles_by_path[stripped]
-            if _is_secret_path(stripped):
-                from semantic_risc.models import Ring0Denied
-
-                raise Ring0Denied(f"Ring-0 denies secret path: {stripped}")
             self.harness.gate.check(self.capability, "sem_slice", f"repo/{stripped}")
             if stripped not in self.catalog:
                 raise KeyError(stripped)
-            disk_path = (self.repo / stripped).resolve()
-            if not disk_path.is_relative_to(self.repo):
-                from semantic_risc.models import Ring0Denied
-
-                raise Ring0Denied(f"path escapes repository root: {stripped}")
             text = disk_path.read_text(encoding="utf-8", errors="ignore")
             art = self.harness.store.put(f"repo/{stripped}", text)
             self.handles_by_path[stripped] = art.id
@@ -244,6 +244,39 @@ class RepoCoprocessor:
         )
 
 
+def authorize_repo_file(repo_root: Path, rel_path: str) -> Path:
+    """Resolve one repo-relative file and enforce Ring-0 path authorization.
+
+    Shared by eager indexing/loading, demand-paging, and literal search. The
+    requested path and the symlink-resolved target must both stay inside the
+    repository root, and neither may match the secret deny rules (nor resolve
+    into a skipped directory such as ``.git``). Raises ``Ring0Denied`` otherwise.
+    """
+    from semantic_risc.models import Ring0Denied
+
+    root = repo_root.resolve()
+    stripped = rel_path.strip().removeprefix("repo/")
+    if not stripped:
+        raise Ring0Denied(f"empty repository path: {rel_path!r}")
+    candidate = Path(stripped)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise Ring0Denied(f"path escapes repository root: {stripped}")
+    if _is_secret_path(candidate.as_posix()):
+        raise Ring0Denied(f"Ring-0 denies secret path: {stripped}")
+    try:
+        resolved = (root / candidate).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise Ring0Denied(f"cannot resolve repository path: {stripped}") from exc
+    if not resolved.is_relative_to(root):
+        raise Ring0Denied(f"path escapes repository root: {stripped}")
+    resolved_rel = resolved.relative_to(root).as_posix()
+    if resolved_rel != "." and _is_secret_path(resolved_rel):
+        raise Ring0Denied(f"Ring-0 denies secret path: {stripped} -> {resolved_rel}")
+    if any(part in DEFAULT_SKIP_DIRS for part in Path(resolved_rel).parts):
+        raise Ring0Denied(f"Ring-0 denies path resolving into an excluded directory: {stripped}")
+    return resolved
+
+
 def open_repo(
     repo: str | Path,
     *,
@@ -278,6 +311,14 @@ def open_repo(
             continue
         rel_posix = rel.as_posix()
         if _is_secret_path(rel_posix):
+            deny_prefixes.append(f"repo/{rel_posix}")
+            skipped["denied_secret"] += 1
+            continue
+        # Canonicalize symlinks before admission: a link under an innocent name
+        # must not expose a deny-listed secret file or anything outside the repo.
+        try:
+            authorize_repo_file(repo_path, rel_posix)
+        except Ring0Denied:
             deny_prefixes.append(f"repo/{rel_posix}")
             skipped["denied_secret"] += 1
             continue
@@ -321,9 +362,10 @@ def open_repo(
 
     handles_by_path: dict[str, str] = {}
     for _size, rel_posix, disk_path in chosen:
+        # Read through the authorized, resolved path.
         try:
-            text = disk_path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
+            text = authorize_repo_file(repo_path, rel_posix).read_text(encoding="utf-8", errors="ignore")
+        except (OSError, Ring0Denied):
             continue
         if not text.strip():
             continue
