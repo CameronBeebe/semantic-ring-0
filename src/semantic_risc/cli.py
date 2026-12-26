@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 
 from semantic_risc import ci_gate
+from semantic_risc.models import SystemOneError
+from semantic_risc.ring0 import redact_secrets
 from semantic_risc.rlm import run_rlm_agent
 from semantic_risc.workspace import DEFAULT_EXTENSIONS, open_repo, repo_index_warnings
 
@@ -119,7 +121,20 @@ def main(argv: list[str] | None = None) -> int:
 
     ns = parser.parse_args(args_list)
     repo_path = Path(ns.repo).resolve()
+    try:
+        return _run(ns, repo_path)
+    except SystemOneError as exc:
+        # Missing credentials (or another System One failure) exit cleanly, no traceback.
+        print(f"semrisc {ns.cmd}: {exc}", file=sys.stderr)
+        if "TYPESAFE_API_KEY" in str(exc):
+            print(
+                "Set TYPESAFE_API_KEY to use --backend jev, or pass --backend mock for an offline run.",
+                file=sys.stderr,
+            )
+        return 2
 
+
+def _run(ns: argparse.Namespace, repo_path: Path) -> int:
     if ns.cmd == "agent":
         route = {"fallback_model": ns.fallback_model or None} if hasattr(ns, "fallback_model") else {}
         try:
@@ -249,7 +264,12 @@ def main(argv: list[str] | None = None) -> int:
                 "file": ns.file,
                 "query": ns.query,
                 "pieces": [
-                    {"start": p.start, "end": p.end, "p": round(p.probability or 0.0, 4), "text": p.text}
+                    {
+                        "start": p.start,
+                        "end": p.end,
+                        "p": round(p.probability or 0.0, 4),
+                        "text": redact_secrets(p.text)[0],
+                    }
                     for p in res.pieces
                 ],
             }
@@ -258,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"sem_slice ({len(res.pieces)} kept, {len(res.review)} review):")
                 for p in res.pieces:
-                    print(f"  [{p.start}:{p.end} p={p.probability or 0.0:.3f}] {p.text}")
+                    print(f"  [{p.start}:{p.end} p={p.probability or 0.0:.3f}] {redact_secrets(p.text)[0]}")
             return 0
 
         if ns.cmd == "assert":
